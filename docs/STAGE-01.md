@@ -40,3 +40,15 @@ Computer Use 三次选择此新应用均返回 timeout；只读应用清单未�
 ## 留存与隐私
 
 设计与代码保存在本地 Git 仓库。真实余额、采集 JSON、CLI 日志和构建产物由 `.gitignore` 排除。未创建 GitHub 远程、未 push、未发布。最终远程留存需要用户对交付内容确认及明确授权。
+
+## 文件变更清单
+
+全部为新建：A = 15，M = 0，D = 0。
+
+| 状态 | 文件 |
+|---|---|
+| A | `.gitignore`、`Package.swift`、`README.md` |
+| A | `Sources/QuotaCore/Quota.swift`、`Sources/RexQuota/App.swift` |
+| A | `Tests/QuotaCoreTests/QuotaTests.swift`、`Tests/providers.test.mjs`、`Tests/fixtures/mock-codex.mjs` |
+| A | `docs/STAGE-01.md`、`packaging/Info.plist` |
+| A | `scripts/build-app.sh`、`scripts/inspect-runtime.mjs`、`scripts/probe.mjs`、`scripts/providers.mjs`、`scripts/verify-native.mjs` |
