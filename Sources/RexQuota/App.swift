@@ -1,0 +1,392 @@
+import AppKit
+import SwiftUI
+import QuotaCore
+
+private let projectRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+@MainActor
+final class QuotaStore: ObservableObject {
+    @Published var snapshot = QuotaSnapshot.disconnected
+    @Published var demo = false
+    @Published var busy = false
+    @Published var message: String?
+    @Published var theme = 0
+    private let demoSnapshot = QuotaSnapshot.demo(at: Date())
+    var displaySnapshot: QuotaSnapshot { demo ? demoSnapshot : snapshot }
+    private var lastGeneration: Double = 0
+    private let snapshotURL: URL
+    init() {
+        let args = ProcessInfo.processInfo.arguments
+        if let index = args.firstIndex(of: "--snapshot"), args.indices.contains(index + 1) {
+            snapshotURL = URL(fileURLWithPath: args[index + 1])
+        } else { snapshotURL = projectRoot.appendingPathComponent("evidence/snapshot.json") }
+        demo = args.contains("--demo")
+        load()
+    }
+    func load() {
+        guard FileManager.default.fileExists(atPath: snapshotURL.path) else { return }
+        do {
+            let value = try JSONDecoder().decode(QuotaSnapshot.self, from: Data(contentsOf: snapshotURL))
+            guard value.generatedAt >= lastGeneration else { return }
+            snapshot = value; lastGeneration = value.generatedAt; message = nil
+        } catch { message = "额度记录无法读取，保留上一份结果" }
+    }
+    func refresh() {
+        guard !busy else { return }
+        if demo { message = "设计预览使用演示数据"; return }
+        busy = true; message = nil
+        let root = projectRoot
+        let output = snapshotURL
+        Task {
+            let success = await Task.detached(priority: .utility) {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                process.arguments = ["node", root.appendingPathComponent("scripts/probe.mjs").path, "--output", output.path]
+                process.currentDirectoryURL = root
+                // Native launches do not inherit the user's interactive shell PATH.
+                var environment = ProcessInfo.processInfo.environment
+                environment["PATH"] = "/Users/huanghao/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+                process.environment = environment
+                process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+                do { try process.run(); process.waitUntilExit(); return process.terminationStatus == 0 }
+                catch { return false }
+            }.value
+            busy = false
+            if success { load() } else { message = "刷新未完成，显示上次结果" }
+        }
+    }
+}
+
+struct Palette {
+    let dark: Bool
+    var ink: Color { dark ? Color(red: 0.92, green: 0.93, blue: 0.96) : Color(red: 0.13, green: 0.16, blue: 0.22) }
+    var secondary: Color { dark ? Color(red: 0.58, green: 0.62, blue: 0.68) : Color(red: 0.43, green: 0.47, blue: 0.54) }
+    var background: Color { dark ? Color(red: 0.085, green: 0.10, blue: 0.125) : Color(red: 0.97, green: 0.97, blue: 0.965) }
+    var card: Color { dark ? Color.white.opacity(0.035) : Color.white.opacity(0.9) }
+    var border: Color { dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045) }
+    var track: Color { dark ? Color.white.opacity(0.085) : Color.black.opacity(0.055) }
+    var accent: Color { Color(red: 0.35, green: 0.51, blue: 0.93) }
+}
+
+private func providerColor(_ id: String) -> Color {
+    switch id {
+    case "claude": return Color(red: 0.78, green: 0.48, blue: 0.35)
+    case "codex": return Color(red: 0.27, green: 0.61, blue: 0.53)
+    case "agy": return Color(red: 0.45, green: 0.52, blue: 0.94)
+    case "grok": return Color(red: 0.58, green: 0.54, blue: 0.68)
+    default: return Color(red: 0.31, green: 0.52, blue: 0.87)
+    }
+}
+
+private func remainingText(_ p: ProviderSnapshot, now: Date) -> String {
+    if let balance = p.balance {
+        return (p.currency == "CNY" ? "¥" : p.currency == "USD" ? "$" : "") + balance
+    }
+    if let remaining = p.primary?.usableRemaining(at: now) { return String(format: "%.0f%%", remaining) }
+    return "—"
+}
+
+private func resetDescription(_ epoch: Double?, now: Date) -> String {
+    guard let epoch else { return "重置时间未提供" }
+    let delta = epoch - now.timeIntervalSince1970
+    guard delta > 0 else { return "已到重置时间 · 等待确认" }
+    if delta < 60 { return "不足 1 分钟后重置" }
+    let minutes = Int(ceil(delta / 60))
+    if minutes < 60 { return "\(minutes) 分钟后重置" }
+    if minutes < 1440 { return "\(minutes / 60) 小时 \(minutes % 60) 分钟后重置" }
+    let formatter = DateFormatter(); formatter.locale = Locale(identifier: "zh_CN"); formatter.dateFormat = "EEE HH:mm"
+    return "\(formatter.string(from: Date(timeIntervalSince1970: epoch))) 重置"
+}
+
+struct ProviderRow: View {
+    let provider: ProviderSnapshot
+    let now: Date
+    let palette: Palette
+    @State private var expanded = false
+    private var tint: Color { providerColor(provider.id) }
+    private var state: String { provider.freshness(at: now) }
+    private var freshLabel: String {
+        switch state {
+        case "DEMO": return "演示"
+        case "LIVE":
+            guard let date = provider.observedAt else { return "已读取" }
+            return "\(max(0, Int(now.timeIntervalSince1970 - date))) 秒前"
+        case "SNAPSHOT": return "会话快照"
+        case "STALE": return "数据已过期"
+        case "RESET_PENDING": return "待确认重置"
+        case "NEEDS_AUTH": return "需登录"
+        case "BLOCKED_INPUT": return "待提供输入"
+        case "BLOCKED_PERMISSION": return "接入待授权"
+        case "UNSUPPORTED": return "接入待验证"
+        case "ERROR": return "读取失败"
+        default: return "待连接"
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() } } label: {
+                HStack(spacing: 11) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10).fill(tint.opacity(palette.dark ? 0.18 : 0.10))
+                        Text(provider.id == "agy" ? "a" : String(provider.name.prefix(1)))
+                            .font(.system(size: 19, weight: .semibold, design: .rounded)).foregroundStyle(tint)
+                    }.frame(width: 35, height: 35)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(provider.name).font(.system(size: 14, weight: .semibold))
+                            Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(palette.secondary.opacity(0.7))
+                        }
+                        Text(provider.note.isEmpty ? "账户额度" : provider.note)
+                            .font(.system(size: 10)).foregroundStyle(palette.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(remainingText(provider, now: now)).font(.system(size: 24, weight: .medium, design: .rounded)).monospacedDigit()
+                            .foregroundStyle((provider.primary?.usableRemaining(at: now) ?? 100) < 15 ? Color.orange : palette.ink)
+                        Text(provider.balance != nil ? "可用余额" : "剩余额度").font(.system(size: 9)).foregroundStyle(palette.secondary)
+                    }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if let window = provider.primary, let remaining = window.usableRemaining(at: now) {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(palette.track)
+                        Capsule().fill(LinearGradient(colors: [tint.opacity(0.68), tint], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: proxy.size.width * remaining / 100)
+                    }
+                }.frame(height: 4)
+                HStack(spacing: 5) {
+                    Text(window.label + " · " + resetDescription(window.resetsAt, now: now))
+                    Spacer(minLength: 0)
+                    Text(freshLabel).foregroundStyle(state == "STALE" ? Color.orange : palette.secondary)
+                }.font(.system(size: 9)).foregroundStyle(palette.secondary)
+            } else {
+                HStack {
+                    Image(systemName: provider.balance != nil ? "creditcard" : "circle.dashed").font(.system(size: 10))
+                    Text(provider.balance != nil ? "按实际账户余额展示" : "尚无可确认的额度数据").font(.system(size: 10))
+                    Spacer()
+                    Text(freshLabel).font(.system(size: 9))
+                }.foregroundStyle(palette.secondary)
+            }
+            if expanded {
+                Rectangle().fill(palette.border).frame(height: 1)
+                ForEach(provider.windows.filter { $0.id != provider.primary?.id }) { window in
+                    HStack {
+                        Text(window.label).font(.system(size: 10))
+                        Spacer()
+                        Text(window.usableRemaining(at: now).map { String(format: "%.0f%% 剩余", $0) } ?? "待确认").font(.system(size: 10)).monospacedDigit()
+                    }.foregroundStyle(palette.secondary)
+                }
+                Text("来源：" + (provider.source.isEmpty ? "尚未接入" : provider.source)).font(.system(size: 9)).foregroundStyle(palette.secondary).textSelection(.enabled)
+                if let observedAt = provider.observedAt {
+                    Text("采集于 " + Date(timeIntervalSince1970: observedAt).formatted(date: .omitted, time: .standard)).font(.system(size: 9)).foregroundStyle(palette.secondary)
+                }
+            }
+        }.padding(14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.border, lineWidth: 1))
+    }
+}
+
+struct QuotaPanel: View {
+    let snapshot: QuotaSnapshot
+    let demo: Bool
+    let dark: Bool
+    let now: Date
+    var busy = false
+    var message: String? = nil
+    var toggleMode: (() -> Void)?
+    var toggleTheme: (() -> Void)?
+    var refresh: (() -> Void)?
+    var pin: (() -> Void)?
+    private var palette: Palette { Palette(dark: dark) }
+    private var nextReset: (String, Double)? {
+        snapshot.providers.compactMap { p -> (String, Double)? in
+            guard p.status == "LIVE" || p.status == "DEMO", let epoch = p.primary?.resetsAt, epoch > now.timeIntervalSince1970 else { return nil }
+            return (p.name, epoch)
+        }.min { $0.1 < $1.1 }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8).fill(palette.ink)
+                    Image(systemName: "chart.bar.xaxis").font(.system(size: 14, weight: .medium)).foregroundStyle(palette.background)
+                }.frame(width: 28, height: 28)
+                Text("余量").font(.system(size: 17, weight: .semibold))
+                Text("QUOTA").font(.system(size: 8, weight: .medium)).tracking(2).foregroundStyle(palette.secondary)
+                Spacer()
+                Button(action: { pin?() }) { Image(systemName: "pin").font(.system(size: 12)).foregroundStyle(palette.secondary) }
+                    .buttonStyle(.plain).help("固定在桌面")
+            }.padding(.bottom, 22)
+            HStack(alignment: .firstTextBaseline) {
+                Text("留一点余量，\n继续做点好东西。")
+                    .font(.system(size: 25, weight: .medium)).tracking(-0.8).lineSpacing(3)
+                Spacer(minLength: 0)
+            }.padding(.bottom, 12)
+            HStack(spacing: 5) {
+                Circle().fill(demo ? Color.orange : palette.accent).frame(width: 4, height: 4)
+                if demo {
+                    Text("设计预览 · 以下均为演示数据")
+                } else if let next = nextReset {
+                    Text("下一次恢复  " + next.0 + " · " + resetDescription(next.1, now: now))
+                } else { Text("真实额度 · 等待可确认的数据") }
+            }.font(.system(size: 10)).foregroundStyle(palette.secondary).padding(.bottom, 18)
+            VStack(spacing: 8) { ForEach(snapshot.providers) { ProviderRow(provider: $0, now: now, palette: palette) } }
+            if let message {
+                Text(message).font(.system(size: 10)).foregroundStyle(palette.secondary).padding(.top, 10)
+            }
+            HStack(spacing: 10) {
+                Button(action: { refresh?() }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: busy ? "hourglass" : "arrow.clockwise")
+                        Text(busy ? "读取中" : "刷新额度")
+                    }.font(.system(size: 10, weight: .medium)).foregroundStyle(palette.ink)
+                }.buttonStyle(.plain).disabled(busy).help("执行只读额度探测")
+                Spacer()
+                Button(action: { toggleMode?() }) {
+                    Text(demo ? "查看真实数据" : "设计预览").font(.system(size: 9)).foregroundStyle(palette.secondary)
+                }.buttonStyle(.plain)
+                Rectangle().fill(palette.border).frame(width: 1, height: 12)
+                Button(action: { toggleTheme?() }) { Image(systemName: dark ? "sun.max" : "moon").font(.system(size: 12)).foregroundStyle(palette.secondary) }
+                    .buttonStyle(.plain).help("切换浅色／深色")
+            }.padding(.top, 18)
+        }.padding(22).frame(width: 392).foregroundStyle(palette.ink)
+            .background(palette.background)
+            .overlay(alignment: .top) { Rectangle().fill(LinearGradient(colors: [providerColor("claude"), providerColor("agy"), providerColor("codex")], startPoint: .leading, endPoint: .trailing)).frame(height: 2).opacity(0.7) }
+            .clipShape(RoundedRectangle(cornerRadius: 24))
+            .preferredColorScheme(dark ? .dark : .light)
+    }
+}
+
+struct LivePanel: View {
+    @ObservedObject var store: QuotaStore
+    @Environment(\.colorScheme) private var systemScheme
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { timeline in
+            QuotaPanel(snapshot: store.displaySnapshot,
+                demo: store.demo, dark: store.theme == 0 ? systemScheme == .dark : store.theme == 2,
+                now: timeline.date, busy: store.busy, message: store.message,
+                toggleMode: { store.demo.toggle(); store.message = nil },
+                toggleTheme: { store.theme = (store.theme + 1) % 3 },
+                refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) })
+        }
+    }
+}
+
+@MainActor
+final class PanelController {
+    static let shared = PanelController()
+    private var window: NSWindow?
+    func show(store: QuotaStore) {
+        if window == nil {
+            let hosting = NSHostingView(rootView: LivePanel(store: store))
+            let frame = NSRect(origin: .zero, size: hosting.fittingSize)
+            let panel = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            panel.title = "余量 · 阶段预览"
+            panel.contentView = hosting
+            panel.isReleasedWhenClosed = false
+            panel.level = .floating
+            panel.center()
+            window = panel
+        }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static var store: QuotaStore?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let store = Self.store { PanelController.shared.show(store: store) }
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let store = Self.store { PanelController.shared.show(store: store) }
+        return true
+    }
+}
+
+struct DesignBoard: View {
+    let snapshot: QuotaSnapshot
+    let demo: Bool
+    let now: Date
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("余量 / QUOTA").font(.system(size: 26, weight: .semibold)).foregroundStyle(Color(red: 0.16, green: 0.19, blue: 0.25))
+                    Text(demo ? "macOS 原生界面 · 浅色与深色 · 演示数据" : "macOS 原生界面 · 真实采集结果 · 阶段预览").font(.system(size: 12)).foregroundStyle(Color.gray)
+                }
+                Spacer()
+                Text("01 / NATIVE PREVIEW").font(.system(size: 9, weight: .medium)).tracking(2).foregroundStyle(Color.gray)
+            }
+            HStack(alignment: .top, spacing: 34) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("LIGHT / 暖白").font(.system(size: 9, weight: .medium)).tracking(2).foregroundStyle(Color.gray)
+                    QuotaPanel(snapshot: snapshot, demo: demo, dark: false, now: now).shadow(color: .black.opacity(0.08), radius: 24, y: 14)
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("DARK / 石墨").font(.system(size: 9, weight: .medium)).tracking(2).foregroundStyle(Color.gray)
+                    QuotaPanel(snapshot: snapshot, demo: demo, dark: true, now: now).shadow(color: .black.opacity(0.12), radius: 24, y: 14)
+                }
+            }
+            Text("按真实周期展示 · 重置前后校验 · 数据过期可见").font(.system(size: 10)).foregroundStyle(Color.gray)
+        }.padding(40).background(Color(red: 0.91, green: 0.925, blue: 0.94))
+    }
+}
+
+@MainActor
+func exportPreviews() throws {
+    let destination = projectRoot.appendingPathComponent("artifacts/previews", isDirectory: true)
+    try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+    let now = Date()
+    let store = QuotaStore()
+    let views: [(String, AnyView)] = [
+        ("design-board", AnyView(DesignBoard(snapshot: .demo(at: now), demo: true, now: now))),
+        ("light", AnyView(QuotaPanel(snapshot: .demo(at: now), demo: true, dark: false, now: now))),
+        ("dark", AnyView(QuotaPanel(snapshot: .demo(at: now), demo: true, dark: true, now: now))),
+        ("live-board", AnyView(DesignBoard(snapshot: store.snapshot, demo: false, now: now)))
+    ]
+    for (name, view) in views {
+        let renderer = ImageRenderer(content: view); renderer.scale = 2
+        guard let image = renderer.nsImage,
+              let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let png = bitmap.representation(using: .png, properties: [:]) else { throw NSError(domain: "Preview", code: 1) }
+        try png.write(to: destination.appendingPathComponent(name + ".png"), options: .atomic)
+    }
+}
+
+@main
+struct RexQuotaApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var store: QuotaStore
+    init() {
+        let model = QuotaStore()
+        _store = StateObject(wrappedValue: model)
+        AppDelegate.store = model
+        if ProcessInfo.processInfo.arguments.contains("--render-previews") {
+            do { try exportPreviews(); print("Rendered native previews."); exit(0) }
+            catch { fputs("Preview rendering failed.\n", stderr); exit(1) }
+        }
+    }
+    var body: some Scene {
+        MenuBarExtra {
+            LivePanel(store: store)
+        } label: {
+            TimelineView(.periodic(from: .now, by: 15)) { timeline in
+                HStack(spacing: 4) {
+                    Image(systemName: "chart.bar.xaxis")
+                    if store.demo { Text("预览") }
+                    else if let codex = store.snapshot.providers.first(where: { $0.id == "codex" }),
+                            codex.freshness(at: timeline.date) == "LIVE" {
+                        Text("C " + remainingText(codex, now: timeline.date))
+                    } else { Text("余量") }
+                }
+            }
+        }.menuBarExtraStyle(.window)
+        Window("余量 · 设计预览", id: "design") {
+            DesignBoard(snapshot: .demo(at: Date()), demo: true, now: Date())
+        }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
+    }
+}
