@@ -4,6 +4,20 @@ import ImageIO
 import UniformTypeIdentifiers
 import QuotaCore
 
+@MainActor
+private enum OfficialAssets {
+    // Original brand artwork, never recolored/template-rendered.
+    static let antigravity = load("antigravity-logo")
+    static let grok = load("grok-bot-icon")
+    private static func load(_ name: String) -> NSImage? {
+        let url = Bundle.main.url(forResource: name, withExtension: "png")
+            ?? Bundle.module.url(forResource: name, withExtension: "png")
+        guard let url, let image = NSImage(contentsOf: url) else { return nil }
+        image.isTemplate = false
+        return image
+    }
+}
+
 func compactPeriod(_ provider: ProviderSnapshot) -> String {
     if provider.balance != nil { return "余额" }
     switch provider.primary?.windowMinutes {
@@ -18,7 +32,7 @@ func railStatus(_ provider: ProviderSnapshot, now: Date) -> String {
     case "DEMO": return "演示数据"
     case "LIVE": return "已同步"
     case "SNAPSHOT": return "来源快照"
-    case "STALE": return "数据已过期"
+    case "STALE": return provider.refreshIssue == nil ? "数据已过期" : "上次有效值 · 刷新失败"
     case "RESET_PENDING": return "重置待确认"
     case "NEEDS_AUTH": return "待接入登录"
     case "BLOCKED_INPUT": return "缺少输入"
@@ -50,14 +64,13 @@ struct AgentGlyph: View {
             case "codex":
                 Image(systemName: "terminal").font(.system(size: 19, weight: .medium))
             case "agy":
-                Canvas { context, _ in
-                    var path = Path()
-                    path.move(to: CGPoint(x: 5, y: 18)); path.addLine(to: CGPoint(x: 12, y: 5)); path.addLine(to: CGPoint(x: 19, y: 18))
-                    path.move(to: CGPoint(x: 9, y: 14)); path.addLine(to: CGPoint(x: 15, y: 14))
-                    context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
-                }
+                if let image = OfficialAssets.antigravity {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                } else { Color.clear.help("Antigravity 官方图标资源缺失") }
             case "grok":
-                Text("𝕏").font(.system(size: 23, weight: .medium))
+                if let image = OfficialAssets.grok {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                } else { Color.clear.help("Grok Bot 官方图标资源缺失") }
             default:
                 Canvas { context, _ in
                     var whale = Path()
@@ -142,11 +155,17 @@ struct RailDetails: View {
                 Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.note).font(.system(size: 11)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(provider.windows.filter { $0.id != provider.primary?.id }) { window in
-                HStack {
-                    Text(window.label)
-                    Spacer()
-                    Text(window.usableRemaining(at: now).map { String(format: "%.0f%%", $0) } ?? "—").monospacedDigit()
-                }.font(.system(size: 11)).foregroundStyle(palette.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(window.label).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        Text(window.usableRemaining(at: now).map { String(format: "%.0f%%", $0) } ?? "—").monospacedDigit()
+                    }.font(.system(size: 11))
+                    Text(resetDescription(window.resetsAt, now: now)).font(.system(size: 9))
+                }.foregroundStyle(palette.secondary)
+            }
+            if !provider.note.isEmpty, provider.primary != nil {
+                Text(provider.note).font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Rectangle().fill(palette.border).frame(height: 1)
             VStack(alignment: .leading, spacing: 5) {
@@ -155,6 +174,7 @@ struct RailDetails: View {
                     Text("采集于 " + Date(timeIntervalSince1970: observedAt).formatted(date: .omitted, time: .standard))
                 }
                 if provider.status == "DEMO" { Text("设计演示，不代表实际账户额度").foregroundStyle(Color.orange) }
+                if let issue = provider.refreshIssue { Text(issue).foregroundStyle(Color.orange) }
             }.font(.system(size: 9)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 266).foregroundStyle(palette.ink)
             .background(palette.background, in: RoundedRectangle(cornerRadius: 22))
@@ -209,6 +229,7 @@ struct QuotaRail: View {
     var toggleTheme: (() -> Void)?
     var refresh: (() -> Void)?
     var pin: (() -> Void)?
+    var connections: (() -> Void)?
     @State private var showOptions = false
     private var palette: Palette { Palette(dark: dark) }
     var body: some View {
@@ -233,11 +254,13 @@ struct QuotaRail: View {
                         RailOptions(palette: palette, demo: demo,
                             toggleMode: { showOptions = false; toggleMode?() },
                             toggleTheme: { showOptions = false; toggleTheme?() },
-                            pin: { showOptions = false; pin?() })
+                            pin: { showOptions = false; pin?() },
+                            connections: { showOptions = false; connections?() })
                     }
             }.foregroundStyle(palette.secondary).frame(height: 24)
-            Text(demo ? "演示" : " ").font(.system(size: 7)).foregroundStyle(palette.secondary.opacity(0.7))
-                .frame(height: 9)
+            Text(demo ? "演示" : snapshot.providers.contains(where: { $0.freshness(at: now) == "STALE" || $0.freshness(at: now) == "RESET_PENDING" }) ? "自动 · 有旧值" : busy ? "同步中" : "自动")
+                .font(.system(size: 7)).foregroundStyle(palette.secondary.opacity(0.7)).frame(height: 9)
+                .help(demo ? "演示模式不读取账户" : "后台自动更新：额度约每 60 秒，余额约每 120 秒；错误时退避重试")
         }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 88).foregroundStyle(palette.ink)
             .background(LinearGradient(colors: [palette.background, palette.background.opacity(0.975)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 27))
             .overlay(RoundedRectangle(cornerRadius: 27).stroke(palette.border, lineWidth: 1))
@@ -251,11 +274,13 @@ struct RailOptions: View {
     var toggleMode: () -> Void
     var toggleTheme: () -> Void
     var pin: () -> Void
+    var connections: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             option(demo ? "查看真实数据" : "设计预览", icon: "circle.lefthalf.filled", action: toggleMode)
             option("切换浅色／深色", icon: "moon", action: toggleTheme)
             option("固定到桌面", icon: "pin", action: pin)
+            option("连接设置", icon: "link", action: connections)
             Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 4)
             option("隐藏竖条", icon: "eye.slash", action: { PanelController.shared.hide() })
             option("退出余量", icon: "power", action: { NSApp.terminate(nil) })

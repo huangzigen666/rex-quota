@@ -27,6 +27,8 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var windows: [QuotaWindow]
     public var balance: String?
     public var currency: String?
+    // A failed refresh must not make the previous observation look current.
+    public var refreshIssue: String?
     public init(id: String, name: String, status: String, source: String, observedAt: Double? = nil, note: String = "", windows: [QuotaWindow] = [], balance: String? = nil, currency: String? = nil) {
         self.id = id; self.name = name; self.status = status; self.source = source; self.observedAt = observedAt
         self.note = note; self.windows = windows; self.balance = balance; self.currency = currency
@@ -35,8 +37,44 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public func freshness(at now: Date) -> String {
         guard status == "LIVE" || status == "SNAPSHOT", let observedAt else { return status }
         if let window = primary, let reset = window.resetsAt, reset <= now.timeIntervalSince1970 { return "RESET_PENDING" }
+        if refreshIssue != nil { return "STALE" }
+        if observedAt > now.timeIntervalSince1970 + 5 { return "STALE" }
         if now.timeIntervalSince1970 - observedAt > 120 { return "STALE" }
         return status
+    }
+}
+
+public struct RefreshLedger: Sendable {
+    public private(set) var providers: [ProviderSnapshot]
+    public private(set) var failures: [String: Int] = [:]
+    public private(set) var due: [String: Double] = [:]
+    public init(providers: [ProviderSnapshot] = QuotaSnapshot.disconnected.providers) { self.providers = providers }
+    public mutating func accept(_ incoming: ProviderSnapshot, at now: Date) {
+        guard let index = providers.firstIndex(where: { $0.id == incoming.id }) else { return }
+        let valid = (incoming.status == "LIVE" || incoming.status == "SNAPSHOT") && incoming.observedAt != nil
+            && incoming.observedAt! <= now.timeIntervalSince1970 + 5 && (!incoming.windows.isEmpty || incoming.balance != nil)
+        if valid {
+            // Re-reading an older relay must never roll back a newer observation.
+            if let oldTime = providers[index].observedAt, let newTime = incoming.observedAt, newTime < oldTime { return }
+            providers[index] = incoming; failures[incoming.id] = 0
+            var delay: Double = incoming.id == "deepseek" ? 120 : 60
+            if let reset = incoming.primary?.resetsAt, reset > now.timeIntervalSince1970 {
+                delay = min(delay, max(5, reset - now.timeIntervalSince1970 + 1))
+            }
+            due[incoming.id] = now.timeIntervalSince1970 + delay
+        } else {
+            let count = min(6, (failures[incoming.id] ?? 0) + 1); failures[incoming.id] = count
+            // Auth/input gaps don't disappear by hammering the server.
+            let delay = ["NEEDS_AUTH", "BLOCKED_INPUT", "UNSUPPORTED", "BLOCKED_PERMISSION"].contains(incoming.status)
+                ? 600.0 : min(600, 60 * pow(2, Double(count - 1)))
+            due[incoming.id] = now.timeIntervalSince1970 + delay
+            if providers[index].observedAt != nil, providers[index].status == "LIVE" || providers[index].status == "SNAPSHOT" {
+                providers[index].refreshIssue = incoming.note.isEmpty ? "本次读取失败" : incoming.note
+            } else { providers[index] = incoming }
+        }
+    }
+    public func ready(at now: Date) -> [String] {
+        providers.filter { (due[$0.id] ?? 0) <= now.timeIntervalSince1970 }.map(\.id)
     }
 }
 
@@ -47,7 +85,7 @@ public struct QuotaSnapshot: Codable, Sendable {
         self.generatedAt = generatedAt; self.providers = providers
     }
     public static var disconnected: QuotaSnapshot {
-        QuotaSnapshot(providers: [("claude", "Claude"), ("codex", "Codex"), ("agy", "agy"), ("grok", "Grok Bot"), ("deepseek", "DeepSeek")].map {
+        QuotaSnapshot(providers: [("claude", "Claude"), ("codex", "Codex"), ("agy", "Antigravity"), ("grok", "Grok Bot"), ("deepseek", "DeepSeek")].map {
             ProviderSnapshot(id: $0.0, name: $0.1, status: "NOT_CONNECTED", source: "", note: "等待首次额度读取")
         })
     }
@@ -58,7 +96,7 @@ public struct QuotaSnapshot: Codable, Sendable {
                 note: "Pro · 所有模型", windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 68, windowMinutes: 300, resetsAt: timestamp + 8040), QuotaWindow(id: "week", label: "本周", remainingPercent: 46, windowMinutes: 10080, resetsAt: timestamp + 213840)]),
             ProviderSnapshot(id: "codex", name: "Codex", status: "DEMO", source: "演示数据", observedAt: timestamp - 8,
                 note: "ChatGPT · Codex", windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 42, windowMinutes: 300, resetsAt: timestamp + 2880), QuotaWindow(id: "week", label: "本周", remainingPercent: 72, windowMinutes: 10080, resetsAt: timestamp + 387000)]),
-            ProviderSnapshot(id: "agy", name: "agy", status: "DEMO", source: "演示数据", observedAt: timestamp - 24,
+            ProviderSnapshot(id: "agy", name: "Antigravity", status: "DEMO", source: "演示数据", observedAt: timestamp - 24,
                 note: "Gemini · 模型额度", windows: [QuotaWindow(id: "gemini", label: "5 小时", remainingPercent: 81, windowMinutes: 300, resetsAt: timestamp + 11940), QuotaWindow(id: "week", label: "本周", remainingPercent: 63, windowMinutes: 10080, resetsAt: timestamp + 453000)]),
             ProviderSnapshot(id: "grok", name: "Grok Bot", status: "DEMO", source: "演示数据", observedAt: timestamp - 30,
                 note: "账户 · 周额度", windows: [QuotaWindow(id: "week", label: "本周", remainingPercent: 57, windowMinutes: 10080, resetsAt: timestamp + 203000)]),

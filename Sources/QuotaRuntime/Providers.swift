@@ -1,0 +1,142 @@
+import Foundation
+import Security
+import LocalAuthentication
+import CFNetwork
+import QuotaCore
+
+public enum Credentials {
+    public static let service = "local.rex.quota.deepseek"
+    public static func read(service: String, account: String? = nil) -> Data? {
+        let context = LAContext(); context.interactionNotAllowed = true
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+            kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecUseAuthenticationContext as String: context]
+        if let account { query[kSecAttrAccount as String] = account }
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+    public static func saveDeepSeek(_ key: String) -> Bool {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "api-key"]
+        let changes: [String: Any] = [kSecValueData as String: Data(key.utf8)]
+        let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        if status == errSecItemNotFound {
+            return SecItemAdd(query.merging(changes) { _, new in new }.merging([kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { _, new in new } as CFDictionary, nil) == errSecSuccess
+        }
+        return status == errSecSuccess
+    }
+}
+
+private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+public struct ProviderClient: Sendable {
+    public let stateDirectory: URL
+    public let proxy: String
+    public init(stateDirectory: URL, proxy: String = "") { self.stateDirectory = stateDirectory; self.proxy = proxy }
+    private var environment: [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        if !proxy.isEmpty { env["HTTPS_PROXY"] = proxy; env["HTTP_PROXY"] = proxy; env["ALL_PROXY"] = proxy }
+        return env
+    }
+    private func executable(_ name: String) -> URL? {
+        (environment["PATH"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)).appendingPathComponent(name) }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+    public func read(_ id: String) async -> ProviderSnapshot {
+        do {
+            switch id {
+            case "codex":
+                guard let cli = executable("codex") else { throw QuotaFailure.unavailable }
+                let raw = try await ChildCommand().run(executable: cli, arguments: ["-c", "mcp_servers={}", "-c", "analytics.enabled=false", "app-server", "--stdio"], directory: stateDirectory, environment: environment, codexRPC: true)
+                return try QuotaParsing.codex(raw)
+            case "claude":
+                if let relay = try relay("claude") { return relay }
+                guard let data = Credentials.read(service: "Claude Code-credentials"),
+                    let oauth = try QuotaParsing.object(data)["claudeAiOauth"] as? [String: Any],
+                    let token = oauth["accessToken"] as? String, !token.isEmpty else { throw QuotaFailure.needsAuth }
+                if let expires = oauth["expiresAt"] as? Double, expires > 0, expires <= Date().timeIntervalSince1970 * 1000 { throw QuotaFailure.needsAuth }
+                return try QuotaParsing.claude(await request("https://api.anthropic.com/api/oauth/usage", token: token, beta: true))
+            case "agy":
+                if let relay = try relay("agy") { return relay }
+                guard let cli = executable("agy") else { throw QuotaFailure.unavailable }
+                // No prompts, no trust approval, no auto-login. The native CLI may still start its own MCPs;
+                // only enable this source after its bounded read-only command has been verified locally.
+                let directory = stateDirectory.appendingPathComponent("agy-readonly", isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let guardData = Data("#!/bin/sh\nexit 1\n".utf8)
+                for name in ["open", "xdg-open", "browser-guard"] {
+                    let file = directory.appendingPathComponent(name)
+                    try guardData.write(to: file, options: .atomic)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+                }
+                var env = environment; env["PATH"] = directory.path + ":" + (env["PATH"] ?? "")
+                env["BROWSER"] = directory.appendingPathComponent("browser-guard").path
+                let raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: env, timeout: 40)
+                return try QuotaParsing.agyCommand(raw)
+            case "deepseek":
+                let saved = Credentials.read(service: Credentials.service, account: "api-key").flatMap { String(data: $0, encoding: .utf8) }
+                guard let key = saved ?? environment["DEEPSEEK_API_KEY"], !key.isEmpty else {
+                    return QuotaParsing.unavailable(id, status: "BLOCKED_INPUT", note: "请在连接设置中保存已有 API 密钥；仅存入本机钥匙串", source: "DeepSeek 官方 API")
+                }
+                return try QuotaParsing.deepseek(await request("https://api.deepseek.com/user/balance", token: key))
+            case "grok":
+                if let relay = try relay("grok") { return relay }
+                return QuotaParsing.unavailable(id, status: "UNSUPPORTED", note: "Grok Bot 自动额度来源尚未验证；不会读取聊天或浏览器凭据", source: "Grok Bot · Usage & Billing")
+            default: throw QuotaFailure.unavailable
+            }
+        } catch {
+            let reason = error as? QuotaFailure ?? (error is CancellationError ? .cancelled : .network)
+            return QuotaParsing.unavailable(id, status: reason == .needsAuth ? "NEEDS_AUTH" : "ERROR", note: reason.note)
+        }
+    }
+    private func relay(_ id: String) throws -> ProviderSnapshot? {
+        let file = stateDirectory.appendingPathComponent("\(id)-relay.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard values.isRegularFile == true, (values.fileSize ?? Int.max) <= 2 * 1024 * 1024 else { throw QuotaFailure.invalidResponse }
+        let object = try QuotaParsing.object(Data(contentsOf: file))
+        guard let time = object["observedAt"] as? Double, time > 0, time <= Date().timeIntervalSince1970 + 5,
+            let payload = object["payload"] as? [String: Any] else { throw QuotaFailure.invalidResponse }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let now = Date(timeIntervalSince1970: time)
+        if id == "claude" { return try QuotaParsing.claude(data, at: now, relay: true) }
+        if id == "agy" { return try QuotaParsing.agyRelay(data, at: now) }
+        // Grok relay is an explicit normalized snapshot, never promoted to a live source.
+        var snapshot = try JSONDecoder().decode(ProviderSnapshot.self, from: data)
+        guard snapshot.id == "grok", snapshot.balance == nil, !snapshot.windows.isEmpty,
+            snapshot.windows.allSatisfy({ $0.remainingPercent.map { $0.isFinite && (0...100).contains($0) } == true }) else { throw QuotaFailure.invalidResponse }
+        snapshot.status = "SNAPSHOT"; snapshot.observedAt = time; snapshot.source = "Grok Bot · 显式来源快照"; snapshot.refreshIssue = nil
+        return snapshot
+    }
+    private func request(_ address: String, token: String, beta: Bool = false) async throws -> Data {
+        guard let url = URL(string: address), !token.contains("\n"), !token.contains("\r") else { throw QuotaFailure.invalidResponse }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15; config.timeoutIntervalForResource = 20
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData; config.httpShouldSetCookies = false; config.urlCredentialStorage = nil
+        let effectiveProxy = proxy.isEmpty ? ProcessInfo.processInfo.environment["HTTPS_PROXY"] ?? "" : proxy
+        if !effectiveProxy.isEmpty, let endpoint = URL(string: effectiveProxy), endpoint.scheme == "http", let host = endpoint.host, let port = endpoint.port {
+            config.connectionProxyDictionary = [kCFNetworkProxiesHTTPEnable as String: 1, kCFNetworkProxiesHTTPProxy as String: host,
+                kCFNetworkProxiesHTTPPort as String: port, kCFNetworkProxiesHTTPSEnable as String: 1,
+                kCFNetworkProxiesHTTPSProxy as String: host, kCFNetworkProxiesHTTPSPort as String: port]
+        }
+        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url); request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if beta { request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta") }
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else { throw QuotaFailure.invalidResponse }
+            if [401, 403].contains(http.statusCode) { throw QuotaFailure.needsAuth }
+            if http.statusCode == 429 { throw QuotaFailure.rateLimited }
+            guard http.statusCode == 200 else { throw QuotaFailure.network }
+            var data = Data()
+            for try await byte in bytes { data.append(byte); if data.count > 2 * 1024 * 1024 { throw QuotaFailure.invalidResponse } }
+            return data
+        } catch let error as QuotaFailure { throw error }
+        catch { throw Task.isCancelled ? QuotaFailure.cancelled : .network }
+    }
+}

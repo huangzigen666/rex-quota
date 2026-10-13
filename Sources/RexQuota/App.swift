@@ -1,59 +1,142 @@
 import AppKit
 import SwiftUI
 import QuotaCore
+import QuotaRuntime
 
 private let projectRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
 @MainActor
 final class QuotaStore: ObservableObject {
     @Published var snapshot = QuotaSnapshot.disconnected
-    @Published var demo = false
+    @Published var demo = false { didSet { modeChanged() } }
     @Published var busy = false
     @Published var message: String?
-    @Published var theme = 0
+    @Published var theme = 0 { didSet { savePreferences() } }
+    @Published var proxy = "" { didSet { savePreferences() } }
+    @Published var settingsMessage: String?
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
     var displaySnapshot: QuotaSnapshot { demo ? demoSnapshot : snapshot }
-    private var lastGeneration: Double = 0
     private let snapshotURL: URL
+    let stateDirectory: URL
+    private var ledger = RefreshLedger()
+    private var scheduler: Task<Void, Never>?
+    private var operation: Task<Void, Never>?
+    private var generation = 0
+    private var sleeping = false
+    private var running = false
     init() {
         let args = ProcessInfo.processInfo.arguments
+        if let index = args.firstIndex(of: "--state-directory"), args.indices.contains(index + 1) {
+            stateDirectory = URL(fileURLWithPath: args[index + 1], isDirectory: true)
+        } else {
+            stateDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/RexQuota", isDirectory: true)
+        }
         if let index = args.firstIndex(of: "--snapshot"), args.indices.contains(index + 1) {
             snapshotURL = URL(fileURLWithPath: args[index + 1])
-        } else { snapshotURL = projectRoot.appendingPathComponent("evidence/snapshot.json") }
+        } else { snapshotURL = stateDirectory.appendingPathComponent("snapshot.json") }
         demo = args.contains("--demo")
+        if let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("preferences.json")),
+            let prefs = try? JSONDecoder().decode(Preferences.self, from: data) {
+            theme = (0...2).contains(prefs.theme) ? prefs.theme : 0; proxy = prefs.proxy
+        }
         load()
     }
     func load() {
         guard FileManager.default.fileExists(atPath: snapshotURL.path) else { return }
         do {
-            let value = try JSONDecoder().decode(QuotaSnapshot.self, from: Data(contentsOf: snapshotURL))
-            guard value.generatedAt >= lastGeneration else { return }
-            snapshot = value; lastGeneration = value.generatedAt; message = nil
+            let data = try Data(contentsOf: snapshotURL)
+            guard data.count <= 2 * 1024 * 1024 else { throw QuotaFailure.invalidResponse }
+            let value = try JSONDecoder().decode(QuotaSnapshot.self, from: data)
+            let canonical = QuotaSnapshot.disconnected.providers.map { empty in
+                var provider = value.providers.first(where: { $0.id == empty.id && ["LIVE", "SNAPSHOT", "NOT_CONNECTED", "ERROR", "NEEDS_AUTH", "BLOCKED_INPUT", "UNSUPPORTED"].contains($0.status) }) ?? empty
+                provider.name = empty.name
+                return provider
+            }
+            snapshot = QuotaSnapshot(generatedAt: value.generatedAt, providers: canonical)
+            ledger = RefreshLedger(providers: canonical); message = nil
         } catch { message = "额度记录无法读取，保留上一份结果" }
     }
     func refresh() {
-        guard !busy else { return }
-        if demo { message = "设计预览使用演示数据"; return }
-        busy = true; message = nil
-        let root = projectRoot
-        let output = snapshotURL
-        Task {
-            let success = await Task.detached(priority: .utility) {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                process.arguments = ["node", root.appendingPathComponent("scripts/probe.mjs").path, "--output", output.path]
-                process.currentDirectoryURL = root
-                // Native launches do not inherit the user's interactive shell PATH.
-                var environment = ProcessInfo.processInfo.environment
-                environment["PATH"] = "/Users/huanghao/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-                process.environment = environment
-                process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
-                do { try process.run(); process.waitUntilExit(); return process.terminationStatus == 0 }
-                catch { return false }
-            }.value
-            busy = false
-            if success { load() } else { message = "刷新未完成，显示上次结果" }
+        begin(ids: QuotaSnapshot.disconnected.providers.map(\.id))
+    }
+    func start() {
+        guard !running else { return }; running = true
+        modeChanged()
+    }
+    func suspend() { sleeping = true; stopTasks() }
+    func resume() { sleeping = false; modeChanged() }
+    func stop() { running = false; stopTasks() }
+    func shutdown() async { let pending = operation; stop(); await pending?.value }
+    private func stopTasks() {
+        generation += 1; scheduler?.cancel(); scheduler = nil; operation?.cancel(); operation = nil; busy = false
+    }
+    private func modeChanged() {
+        stopTasks()
+        guard running, !demo, !sleeping else { return }
+        // One coalesced timer, no per-provider permanent process or animation loop.
+        scheduler = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                self.begin(ids: self.ledger.ready(at: Date()))
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
         }
+    }
+    private func begin(ids: [String]) {
+        guard operation == nil, !demo, !sleeping, !ids.isEmpty else { return }
+        do { try ensureDirectory() } catch { message = "本机缓存目录不可写，未开始读取"; return }
+        busy = true; message = nil
+        generation += 1; let token = generation
+        let client = ProviderClient(stateDirectory: stateDirectory, proxy: proxy)
+        operation = Task { [weak self] in
+            await withTaskGroup(of: ProviderSnapshot.self) { group in
+                for id in ids { group.addTask { await client.read(id) } }
+                for await result in group {
+                    guard !Task.isCancelled, let self, self.generation == token else { group.cancelAll(); continue }
+                    self.ledger.accept(result, at: Date())
+                    self.snapshot = QuotaSnapshot(providers: self.ledger.providers)
+                    self.saveSnapshot()
+                }
+            }
+            guard let self, self.generation == token else { return }
+            self.busy = false; self.operation = nil
+        }
+    }
+    private struct Preferences: Codable { var theme: Int; var proxy: String }
+    private func ensureDirectory() throws {
+        try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+    private func write<T: Encodable>(_ value: T, to file: URL) throws {
+        try ensureDirectory()
+        // Atomic replacement: a crash can't leave an empty/truncated cache.
+        try JSONEncoder().encode(value).write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+    private func savePreferences() {
+        guard !ProcessInfo.processInfo.arguments.contains("--render-previews") else { return }
+        do { try write(Preferences(theme: theme, proxy: proxy), to: stateDirectory.appendingPathComponent("preferences.json")) }
+        catch { settingsMessage = "外观与连接设置未能保存" }
+    }
+    private func saveSnapshot() {
+        do { try write(snapshot, to: snapshotURL) }
+        catch { message = "本次值已显示，本机缓存未能保存" }
+    }
+    func saveConnection(key: String, proxy proposed: String) {
+        let address = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !address.isEmpty {
+            guard let url = URL(string: address), url.scheme == "http", url.host != nil, let port = url.port, (1...65535).contains(port), url.user == nil, url.password == nil,
+                url.path.isEmpty || url.path == "/", url.query == nil, url.fragment == nil else {
+                settingsMessage = "代理格式应为 http://主机:端口，不含账号或路径"; return
+            }
+        }
+        let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !secret.isEmpty {
+            guard secret.count >= 10, secret.count <= 4096, !secret.contains(where: { $0.isWhitespace || $0.isNewline }), Credentials.saveDeepSeek(secret) else {
+                settingsMessage = "密钥未能保存到本机钥匙串"; return
+            }
+        }
+        proxy = address; settingsMessage = "设置已保存；密钥不会出现在文件或日志中"
+        stopTasks(); if running { modeChanged() }; refresh()
     }
 }
 
@@ -261,6 +344,7 @@ struct QuotaPanel: View {
 struct LivePanel: View {
     @ObservedObject var store: QuotaStore
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { timeline in
             QuotaRail(snapshot: store.displaySnapshot,
@@ -268,7 +352,8 @@ struct LivePanel: View {
                 now: timeline.date, busy: store.busy, message: store.message,
                 toggleMode: { store.demo.toggle(); store.message = nil },
                 toggleTheme: { store.theme = (store.theme + 1) % 3 },
-                refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) })
+                refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) },
+                connections: { openWindow(id: "connections"); NSApp.activate(ignoringOtherApps: true) })
         }
     }
 }
@@ -283,7 +368,7 @@ final class PanelController {
             let hosting = NSHostingView(rootView: LivePanel(store: store))
             let frame = NSRect(origin: .zero, size: hosting.fittingSize)
             let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.title = "余量 · 竖条预览"
+            panel.title = "余量"
             panel.contentView = hosting
             panel.backgroundColor = .clear
             panel.isOpaque = false
@@ -307,8 +392,20 @@ final class PanelController {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var store: QuotaStore?
+    private var observers: [NSObjectProtocol] = []
+    private var shuttingDown = false
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let store = Self.store { PanelController.shared.show(store: store) }
+        if let store = Self.store { PanelController.shared.show(store: store); store.start() }
+        let center = NSWorkspace.shared.notificationCenter
+        observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in Task { @MainActor in Self.store?.suspend() } })
+        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in Task { @MainActor in Self.store?.resume() } })
+    }
+    func applicationWillTerminate(_ notification: Notification) { Self.store?.stop() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if shuttingDown { return .terminateLater }
+        shuttingDown = true
+        Task { @MainActor in await Self.store?.shutdown(); sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if let store = Self.store { PanelController.shared.show(store: store) }
@@ -347,7 +444,7 @@ struct DesignBoard: View {
 
 @MainActor
 func exportPreviews() throws {
-    let destination = projectRoot.appendingPathComponent("artifacts/previews-v2", isDirectory: true)
+    let destination = projectRoot.appendingPathComponent("artifacts/previews-v3", isDirectory: true)
     try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
     let now = Date()
     let store = QuotaStore()
@@ -356,6 +453,7 @@ func exportPreviews() throws {
         ("rail-light", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: false, now: now))),
         ("rail-dark", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: true, now: now))),
         ("rail-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[0], now: now, palette: Palette(dark: true)))),
+        ("rail-antigravity-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[2], now: now, palette: Palette(dark: true)))),
         ("rail-live", AnyView(RailDesignBoard(snapshot: store.snapshot, demo: false, now: now)))
     ]
     for (name, view) in views {
@@ -386,19 +484,15 @@ struct RexQuotaApp: App {
         MenuBarExtra {
             LivePanel(store: store)
         } label: {
-            TimelineView(.periodic(from: .now, by: 15)) { timeline in
-                HStack(spacing: 4) {
-                    Image(systemName: "circle.circle")
-                    if store.demo { Text("预览") }
-                    else if let codex = store.snapshot.providers.first(where: { $0.id == "codex" }),
-                            codex.freshness(at: timeline.date) == "LIVE" {
-                        Text("C " + remainingText(codex, now: timeline.date))
-                    } else { Text("余量") }
-                }
-            }
+            // A TimelineView inside the status-item label triggers a macOS layout/update loop.
+            // Keep the menu-bar glyph static; live values belong to the rail/popover.
+            Image(systemName: "circle.circle").accessibilityLabel("余量")
         }.menuBarExtraStyle(.window)
         Window("余量 · 设计预览", id: "design") {
             RailDesignBoard(snapshot: .demo(at: Date()), demo: true, now: Date())
         }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
+        Window("余量 · 连接设置", id: "connections") {
+            ConnectionSettings(store: store)
+        }.windowResizability(.contentSize)
     }
 }

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const names = { claude: 'Claude', codex: 'Codex', agy: 'agy', grok: 'Grok Bot', deepseek: 'DeepSeek' };
+const names = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', grok: 'Grok Bot', deepseek: 'DeepSeek' };
 export function unavailable(id, status, note, source = '') {
   return { id, name: names[id], status, note, source, windows: [] };
 }

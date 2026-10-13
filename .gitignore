@@ -1,6 +1,6 @@
 .build/
 artifacts/
-evidence/*.json
+evidence/**
 evidence/*.jsonl
 evidence/*.log
 *.DS_Store
