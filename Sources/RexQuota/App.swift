@@ -68,7 +68,7 @@ struct Palette {
     var accent: Color { Color(red: 0.35, green: 0.51, blue: 0.93) }
 }
 
-private func providerColor(_ id: String) -> Color {
+func providerColor(_ id: String) -> Color {
     switch id {
     case "claude": return Color(red: 0.78, green: 0.48, blue: 0.35)
     case "codex": return Color(red: 0.27, green: 0.61, blue: 0.53)
@@ -78,7 +78,7 @@ private func providerColor(_ id: String) -> Color {
     }
 }
 
-private func remainingText(_ p: ProviderSnapshot, now: Date) -> String {
+func remainingText(_ p: ProviderSnapshot, now: Date) -> String {
     if let balance = p.balance {
         return (p.currency == "CNY" ? "¥" : p.currency == "USD" ? "$" : "") + balance
     }
@@ -86,7 +86,7 @@ private func remainingText(_ p: ProviderSnapshot, now: Date) -> String {
     return "—"
 }
 
-private func resetDescription(_ epoch: Double?, now: Date) -> String {
+func resetDescription(_ epoch: Double?, now: Date) -> String {
     guard let epoch else { return "重置时间未提供" }
     let delta = epoch - now.timeIntervalSince1970
     guard delta > 0 else { return "已到重置时间 · 等待确认" }
@@ -263,7 +263,7 @@ struct LivePanel: View {
     @Environment(\.colorScheme) private var systemScheme
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { timeline in
-            QuotaPanel(snapshot: store.displaySnapshot,
+            QuotaRail(snapshot: store.displaySnapshot,
                 demo: store.demo, dark: store.theme == 0 ? systemScheme == .dark : store.theme == 2,
                 now: timeline.date, busy: store.busy, message: store.message,
                 toggleMode: { store.demo.toggle(); store.message = nil },
@@ -277,16 +277,26 @@ struct LivePanel: View {
 final class PanelController {
     static let shared = PanelController()
     private var window: NSWindow?
+    func hide() { window?.orderOut(nil) }
     func show(store: QuotaStore) {
         if window == nil {
             let hosting = NSHostingView(rootView: LivePanel(store: store))
             let frame = NSRect(origin: .zero, size: hosting.fittingSize)
-            let panel = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-            panel.title = "余量 · 阶段预览"
+            let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.title = "余量 · 竖条预览"
             panel.contentView = hosting
+            panel.backgroundColor = .clear
+            panel.isOpaque = false
+            panel.hasShadow = true
+            panel.isMovableByWindowBackground = true
+            panel.hidesOnDeactivate = false
             panel.isReleasedWhenClosed = false
             panel.level = .floating
-            panel.center()
+            if let screen = NSScreen.main?.visibleFrame {
+                let x = max(screen.minX + 12, screen.maxX - frame.width - 18)
+                let y = max(screen.minY + 12, screen.midY - frame.height / 2)
+                panel.setFrameOrigin(NSPoint(x: x, y: y))
+            } else { panel.center() }
             window = panel
         }
         window?.makeKeyAndOrderFront(nil)
@@ -337,15 +347,16 @@ struct DesignBoard: View {
 
 @MainActor
 func exportPreviews() throws {
-    let destination = projectRoot.appendingPathComponent("artifacts/previews", isDirectory: true)
+    let destination = projectRoot.appendingPathComponent("artifacts/previews-v2", isDirectory: true)
     try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
     let now = Date()
     let store = QuotaStore()
     let views: [(String, AnyView)] = [
-        ("design-board", AnyView(DesignBoard(snapshot: .demo(at: now), demo: true, now: now))),
-        ("light", AnyView(QuotaPanel(snapshot: .demo(at: now), demo: true, dark: false, now: now))),
-        ("dark", AnyView(QuotaPanel(snapshot: .demo(at: now), demo: true, dark: true, now: now))),
-        ("live-board", AnyView(DesignBoard(snapshot: store.snapshot, demo: false, now: now)))
+        ("rail-board", AnyView(RailDesignBoard(snapshot: .demo(at: now), demo: true, now: now))),
+        ("rail-light", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: false, now: now))),
+        ("rail-dark", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: true, now: now))),
+        ("rail-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[0], now: now, palette: Palette(dark: true)))),
+        ("rail-live", AnyView(RailDesignBoard(snapshot: store.snapshot, demo: false, now: now)))
     ]
     for (name, view) in views {
         let renderer = ImageRenderer(content: view); renderer.scale = 2
@@ -355,6 +366,7 @@ func exportPreviews() throws {
               let png = bitmap.representation(using: .png, properties: [:]) else { throw NSError(domain: "Preview", code: 1) }
         try png.write(to: destination.appendingPathComponent(name + ".png"), options: .atomic)
     }
+    try exportRingMotion(to: destination.appendingPathComponent("ring-motion.gif"), now: now)
 }
 
 @main
@@ -376,7 +388,7 @@ struct RexQuotaApp: App {
         } label: {
             TimelineView(.periodic(from: .now, by: 15)) { timeline in
                 HStack(spacing: 4) {
-                    Image(systemName: "chart.bar.xaxis")
+                    Image(systemName: "circle.circle")
                     if store.demo { Text("预览") }
                     else if let codex = store.snapshot.providers.first(where: { $0.id == "codex" }),
                             codex.freshness(at: timeline.date) == "LIVE" {
@@ -386,7 +398,7 @@ struct RexQuotaApp: App {
             }
         }.menuBarExtraStyle(.window)
         Window("余量 · 设计预览", id: "design") {
-            DesignBoard(snapshot: .demo(at: Date()), demo: true, now: Date())
+            RailDesignBoard(snapshot: .demo(at: Date()), demo: true, now: Date())
         }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
     }
 }
