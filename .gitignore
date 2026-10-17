@@ -4,3 +4,4 @@ evidence/**
 evidence/*.jsonl
 evidence/*.log
 *.DS_Store
+.build-universal/

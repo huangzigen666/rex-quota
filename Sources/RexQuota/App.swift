@@ -456,6 +456,8 @@ func exportPreviews() throws {
         ("rail-options-dark", AnyView(RailOptions(palette: Palette(dark: true), demo: true, toggleMode: {}, toggleTheme: {}, pin: {}, connections: {}))),
         ("rail-options-light", AnyView(RailOptions(palette: Palette(dark: false), demo: true, toggleMode: {}, toggleTheme: {}, pin: {}, connections: {}))),
         ("rail-low", AnyView(QuotaRail(snapshot: lowSnapshot, demo: true, dark: true, now: now))),
+        ("rail-light-solid", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: false, now: now, previewSolid: true))),
+        ("rail-dark-solid", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: true, now: now, previewSolid: true))),
         ("rail-live", AnyView(RailDesignBoard(snapshot: store.snapshot, demo: false, now: now)))
     ]
     for (name, view) in views {

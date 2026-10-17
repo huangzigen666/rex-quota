@@ -298,6 +298,9 @@ struct QuotaRail: View {
     var refresh: (() -> Void)?
     var pin: (() -> Void)?
     var connections: (() -> Void)?
+    // Marketing/support renders use a solid paper surface because ImageRenderer cannot
+    // record the behind-window glass; the live app still uses DesktopGlass.
+    var previewSolid = false
     @State private var showOptions = false
     private var palette: Palette { Palette(dark: dark) }
     var body: some View {
@@ -306,7 +309,7 @@ struct QuotaRail: View {
                 Text("余量").font(.system(size: 11, weight: .medium)).tracking(1)
                 if demo { Circle().fill(Color(red: 0.85, green: 0.60, blue: 0.34)).frame(width: 4, height: 4) }
             }.frame(height: 20).help(demo ? "设计预览 · 以下均为演示数据" : "真实账户采集结果")
-                .overlay(RailDragSurface())
+                .overlay { if !previewSolid { RailDragSurface() } }
             VStack(spacing: 3) {
                 ForEach(snapshot.providers) { RailNode(provider: $0, now: now, palette: palette) }
             }
@@ -332,7 +335,14 @@ struct QuotaRail: View {
                 .font(.system(size: 7.5, weight: .medium)).foregroundStyle(palette.secondary.opacity(0.85)).frame(height: 9)
                 .help(demo ? "演示模式不读取账户" : "后台自动更新：额度约每 60 秒，余额约每 120 秒；错误时退避重试")
         }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 88).foregroundStyle(palette.ink)
-            .background(DesktopGlass(dark: dark))
+            .background {
+                if previewSolid {
+                    RoundedRectangle(cornerRadius: 27, style: .continuous)
+                        .fill(LinearGradient(colors: [palette.background, palette.background.opacity(0.975)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                } else {
+                    DesktopGlass(dark: dark)
+                }
+            }
             .overlay(RoundedRectangle(cornerRadius: 27).stroke(palette.border, lineWidth: 1))
             .preferredColorScheme(dark ? .dark : .light)
     }

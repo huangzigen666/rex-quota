@@ -10,10 +10,14 @@ v0.4.1 修复定时读取时的钥匙串密码弹窗：同时禁止传统 macOS 
 
 视觉沿用 0.2：88 pt 窄竖条、图标外围圆环、按需详情与短动效。用户已确认方向；Antigravity 使用全称及官方彩色标识，Grok Bot 使用其原应用机器人头像。来源见 `docs/ASSETS.md`；阶段证据见 `docs/STAGE-03-RUNTIME.md`。
 
+## 平台与公开下载
+
+只支持 macOS 14（Sonoma）及以上，提供 arm64 + x86_64 通用包；公开下载页见 https://www.huanghao.ink/tools/ 。**Windows 不受支持**：这是原生 AppKit / SwiftUI 应用，依赖 macOS 菜单栏、系统钥匙串、`NSVisualEffectView` 毛玻璃与 POSIX 子进程环境，没有 Windows 构建，`swift build --triple x86_64-unknown-windows-msvc` 在本机也因无 Windows SDK 直接失败。若要做 Windows 版，需要另起跨平台实现（例如 Tauri / WinUI）并替换凭据存储为 Windows Credential Manager/DPAPI，不能靠打包现有 `.app` 解决。详见 `docs/STAGE-07-PUBLIC-RELEASE.md`。
+
 ## 查看与运行
 
 1. 打开 `artifacts/previews-v3/rail-board.png` 查看双主题与详情（明确使用演示数据），`rail-antigravity-low-detail.png` 与 `rail-antigravity-low-detail-light.png` 查看深浅两套详情（合成数据），`rail-options-light.png` / `rail-options-dark.png` 查看选项弹层，`ring-motion.gif` 查看圆环动效示意。
-2. 打开 `artifacts/余量-v0.4.3.app` 查看毛玻璃竖条，也可从菜单栏打开。先退出旧版再打开新版；旧文件保留。旧 `previews-v3` 是 v0.3 示意，不展示本版毛玻璃；原生背景模糊不能用 ImageRenderer 的离屏图片验收。
+2. 打开 `artifacts/余量-v0.4.3.app` 查看毛玻璃竖条（release 脚本会将它更新为通用二进制），也可从菜单栏打开。先退出旧版再打开新版；旧文件保留。旧 `previews-v3` 是 v0.3 示意，不展示本版毛玻璃；原生背景模糊不能用 ImageRenderer 的离屏图片验收。
 3. 点击服务图标查看周期、重置时间与来源。主条宽度保持 88 pt；拖动顶部「余量」标题，左右贴边收起为 14×44 pt 小箭头，点击展开、移开后收起；箭头也可拖离边缘。拖到屏幕顶部变为真正的 macOS 菜单栏图标组，系统管理高度与颜色；向下拖动其中任一图标回到桌面。
 4. 底部 `…` 可切换演示／真实数据、主题、显示、连接设置和退出；主题在系统、浅色、深色间循环。
 5. 启动自动读取，额度正常每 60 秒刷新，DeepSeek 余额每 120 秒；也可手动刷新。采集时间超过两分钟标记过期，失败立即将保留值标旧，重置到期不自动填满。
@@ -21,6 +25,8 @@ v0.4.1 修复定时读取时的钥匙串密码弹窗：同时禁止传统 macOS 
 首次启动先显示本机缓存，再自动读取。演示模式不查询；睡眠取消读取、唤醒恢复；缺少认证或输入时退避十分钟，普通错误指数退避。不会发送大模型任务、自动充值、修改套餐或自动授予项目信任。Claude 不实现 OAuth 令牌刷新；Codex / Antigravity 沿用原生 CLI 的现有认证行为。
 
 左右停靠时，任一有效额度窗口低于 10% 或人民币余额低于 ¥5 才主动展开，默认约 12 秒后收起，鼠标停留或详情打开时继续展示。同一低值只提醒一次，有效值恢复后再次跌破阈值才重新提醒。恰好 10%／¥5 不触发；演示、旧值、刷新失败、已到重置时间的窗口和非人民币余额不触发。独立模型分组（例如 Gemini 4 Argon 的单独周额度）与主 5h 池同等对待：低于阈值时服务图标出现琥珀圆点，详情把低额度窗口排在最前并以琥珀标出；超过 24 小时的恢复时间显示具体月日。系统「减少透明度」开启时遵循系统设置。顶部图标采用单色菜单栏标识，桌面保留官方彩色原图。
+
+公开发布包使用 ad-hoc 签名、未做 Apple 公证：用户首次打开需右键 App →「打开」，或在终端移除 quarantine 标记。`scripts/build-release.sh` 会用合成数据分别跑 arm64 与 Rosetta x86_64 的 11 项原生窗口检查后再打包。
 
 运行 `.app` 不依赖 Node 或源代码目录。Codex / Antigravity 仍需本机已有 CLI；默认仅在 `~/.local/bin`、Homebrew 和系统路径查找。缓存与非敏感偏好写入 `~/Library/Application Support/RexQuota`；密钥仅由用户在连接设置里主动保存到本机钥匙串。开发检查用 `--state-directory` 指定项目内缓存。开发者 `--render-previews` 模式仍写仓库 artifacts，不是正常运行依赖。
 
@@ -48,6 +54,7 @@ node --test Tests/providers.test.mjs
 node scripts/probe.mjs
 .build/debug/QuotaNativeProbe --state-directory "$PWD/evidence/native-v3"
 zsh scripts/build-app.sh
+zsh scripts/build-release.sh   # 通用 arm64+x86_64 .app、zip 和 SHA-256
 .build/debug/RexQuota --render-previews
 artifacts/余量-v0.4.3.app/Contents/MacOS/RexQuota --verify-widget --demo --state-directory "$PWD/evidence/widget-check"
 ```
