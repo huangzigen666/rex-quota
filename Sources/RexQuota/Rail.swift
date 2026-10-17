@@ -88,6 +88,16 @@ struct AgentGlyph: View {
     }
 }
 
+// Every independent bucket can be the binding constraint. The icon and the detail list
+// must say which one is low instead of only looking at the primary 5h window.
+func lowQuotaSummary(_ provider: ProviderSnapshot, now: Date) -> String? {
+    let low = provider.lowWindows(at: now)
+    guard !low.isEmpty else { return nil }
+    let parts = low.map { "\($0.label) " + QuotaFormatting.percent($0.usableRemaining(at: now)) }
+    // Prose list; keep the wording short enough for an 88 pt node tooltip.
+    return "低额度：" + parts.joined(separator: "、")
+}
+
 struct QuotaRing: View {
     let provider: ProviderSnapshot
     let now: Date
@@ -96,18 +106,19 @@ struct QuotaRing: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var value: Double? { provider.primary?.usableRemaining(at: now) }
     private var stale: Bool { provider.freshness(at: now) == "STALE" }
-    private var identity: Color { providerColor(provider.id) }
+    private var identity: Color { providerColor(provider.id, dark: palette.dark) }
+    private var low: Bool { provider.hasLowQuota(at: now) }
     private var tint: Color {
-        if let value, value <= 15 { return Color(red: 0.83, green: 0.57, blue: 0.30) }
+        if let value, value <= 15 { return palette.low }
         return identity
     }
     var body: some View {
         ZStack {
-            Circle().fill(identity.opacity(palette.dark ? 0.105 : 0.06)).padding(7)
+            Circle().fill(palette.dark ? identity.opacity(0.105) : Color.white.opacity(0.48)).padding(7)
             if let value {
                 Circle().stroke(palette.track, lineWidth: 3)
                 Circle().trim(from: 0, to: value / 100)
-                    .stroke(AngularGradient(colors: [tint.opacity(0.68), tint, tint.opacity(0.92)], center: .center, startAngle: .degrees(0), endAngle: .degrees(360)),
+                    .stroke(AngularGradient(colors: [tint.opacity(palette.dark ? 0.68 : 0.88), tint, tint.opacity(0.92)], center: .center, startAngle: .degrees(0), endAngle: .degrees(360)),
                         style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90)).opacity(stale ? 0.45 : 1)
                     .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88), value: value)
@@ -118,8 +129,8 @@ struct QuotaRing: View {
                 Circle().stroke(palette.secondary.opacity(0.28), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [1, 4]))
             }
             AgentGlyph(id: provider.id, color: identity.opacity(stale ? 0.65 : 1))
-            if stale || (value != nil && value! <= 15) {
-                Circle().fill(Color(red: 0.88, green: 0.62, blue: 0.34)).frame(width: 5, height: 5)
+            if stale || low || (value != nil && value! <= 15) {
+                Circle().fill(palette.low).frame(width: 5, height: 5)
                     .overlay(Circle().stroke(palette.background, lineWidth: 2))
                     .offset(x: diameter * 0.34, y: diameter * 0.34)
             }
@@ -131,54 +142,104 @@ struct RailDetails: View {
     let provider: ProviderSnapshot
     let now: Date
     let palette: Palette
+    // Low independent buckets (for example an exhausted Gemini 4 Argon weekly quota)
+    // are shown first and in amber instead of being buried below healthy rows.
+    private var secondaryWindows: [QuotaWindow] {
+        let rest = provider.windows.filter { $0.id != provider.primary?.id }
+        return rest.enumerated().sorted { left, right in
+            let leftValue = left.element.usableRemaining(at: now)
+            let rightValue = right.element.usableRemaining(at: now)
+            let leftLow = leftValue.map { $0 < LowQuota.threshold } ?? false
+            let rightLow = rightValue.map { $0 < LowQuota.threshold } ?? false
+            if leftLow != rightLow { return leftLow }
+            if leftLow, rightLow { return (leftValue ?? 100) < (rightValue ?? 100) }
+            return left.offset < right.offset
+        }.map(\.element)
+    }
+    private var lowSummary: String? { lowQuotaSummary(provider, now: now) }
+    // A popover cannot rely on whatever wallpaper is behind the glass. This keeps the
+    // native frosted blur but pins the surface tone so grey text has a stable contrast.
+    private var surface: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 22, style: .continuous).fill(palette.dark ? Material.thickMaterial : Material.regularMaterial)
+            RoundedRectangle(cornerRadius: 22, style: .continuous).fill(palette.surface)
+        }
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 17) {
+        VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 12) {
                 QuotaRing(provider: provider, now: now, palette: palette, diameter: 48)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(provider.name).font(.system(size: 16, weight: .semibold))
-                    Text(railStatus(provider, now: now)).font(.system(size: 10)).foregroundStyle(palette.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(provider.name).font(.system(size: 17, weight: .semibold))
+                    Text(railStatus(provider, now: now)).font(.system(size: 11)).foregroundStyle(palette.secondary)
                 }
                 Spacer(minLength: 0)
             }
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text(remainingText(provider, now: now)).font(.system(size: 31, weight: .medium, design: .rounded)).monospacedDigit()
-                Text(provider.balance != nil ? "可用余额" : "剩余额度").font(.system(size: 10)).foregroundStyle(palette.secondary)
+                Text(remainingText(provider, now: now)).font(.system(size: 32, weight: .medium, design: .rounded)).monospacedDigit()
+                Text(provider.balance != nil ? "可用余额" : "剩余额度").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.secondary)
             }
             if let window = provider.primary {
-                HStack {
-                    Text(window.label).font(.system(size: 11, weight: .medium))
-                    Spacer()
-                    Text(resetDescription(window.resetsAt, now: now)).font(.system(size: 10)).foregroundStyle(palette.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(window.label).font(.system(size: 12, weight: .medium))
+                    Text(QuotaFormatting.resetDescription(window.resetsAt, now: now))
+                        .font(.system(size: 11)).foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.note).font(.system(size: 11)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.note)
+                    .font(.system(size: 11)).foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(provider.windows.filter { $0.id != provider.primary?.id }) { window in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(window.label).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 6)
-                        Text(window.usableRemaining(at: now).map { String(format: "%.0f%%", $0) } ?? "—").monospacedDigit()
-                    }.font(.system(size: 11))
-                    Text(resetDescription(window.resetsAt, now: now)).font(.system(size: 9))
-                }.foregroundStyle(palette.secondary)
+            if let lowSummary {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9, weight: .semibold))
+                    Text(lowSummary).font(.system(size: 11, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }.foregroundStyle(palette.low)
+            }
+            if !secondaryWindows.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("其他额度池").font(.system(size: 9, weight: .semibold)).tracking(1.2)
+                        .foregroundStyle(palette.secondary)
+                    ForEach(secondaryWindows) { window in
+                        let remaining = window.usableRemaining(at: now)
+                        let low = remaining.map { $0 < LowQuota.threshold } ?? false
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(window.label)
+                                    .font(.system(size: 12, weight: low ? .semibold : .regular))
+                                    .foregroundStyle(low ? palette.low : palette.ink.opacity(0.88))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 6)
+                                Text(QuotaFormatting.percent(remaining))
+                                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                                    .foregroundStyle(low ? palette.low : palette.ink)
+                            }
+                            Text(QuotaFormatting.resetDescription(window.resetsAt, now: now))
+                                .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 11).padding(.vertical, 10)
+                .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             if !provider.note.isEmpty, provider.primary != nil {
-                Text(provider.note).font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(provider.note).font(.system(size: 11)).foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Rectangle().fill(palette.border).frame(height: 1)
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("来源 · " + (provider.source.isEmpty ? "尚未接入" : provider.source))
                 if let observedAt = provider.observedAt {
                     Text("采集于 " + Date(timeIntervalSince1970: observedAt).formatted(date: .omitted, time: .standard))
                 }
-                if provider.status == "DEMO" { Text("设计演示，不代表实际账户额度").foregroundStyle(Color.orange) }
-                if let issue = provider.refreshIssue { Text(issue).foregroundStyle(Color.orange) }
-            }.font(.system(size: 9)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
-        }.padding(20).frame(width: 266).foregroundStyle(palette.ink)
-            .background(palette.background, in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(palette.border, lineWidth: 1))
+                if provider.status == "DEMO" { Text("设计演示，不代表实际账户额度").foregroundStyle(palette.low) }
+                if let issue = provider.refreshIssue { Text(issue).foregroundStyle(palette.low) }
+            }.font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(20).frame(width: 286).foregroundStyle(palette.ink)
+            .background { surface }
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(palette.border, lineWidth: 1))
             .preferredColorScheme(palette.dark ? .dark : .light)
     }
 }
@@ -190,6 +251,8 @@ struct RailNode: View {
     @State private var hovering = false
     @State private var showDetails = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var helpSuffix: String { lowQuotaSummary(provider, now: now).map { " · " + $0 } ?? "" }
+    private var accessibilitySuffix: String { lowQuotaSummary(provider, now: now).map { "，" + $0 } ?? "" }
     var body: some View {
         Button { showDetails.toggle() } label: {
             VStack(spacing: 2) {
@@ -200,21 +263,26 @@ struct RailNode: View {
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: remainingText(provider, now: now))
                 HStack(spacing: 3) {
-                    Text(provider.name).font(.system(size: 8.5, weight: .medium))
+                    Text(provider.name).font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(palette.ink.opacity(0.84))
                     let period = compactPeriod(provider)
-                    if !period.isEmpty { Text(period).font(.system(size: 6.5, weight: .medium)).opacity(0.65) }
-                }.foregroundStyle(palette.secondary).lineLimit(1)
+                    if !period.isEmpty {
+                        Text(period).font(.system(size: 7, weight: .medium))
+                            .foregroundStyle(palette.secondary)
+                    }
+                }.lineLimit(1)
             }.padding(.vertical, 1).frame(width: 64).foregroundStyle(palette.ink)
                 .background(palette.ink.opacity(hovering || showDetails ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 18))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
             .onHover { hovering = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
-            .help("\(provider.name) · \(remainingText(provider, now: now)) · \(railStatus(provider, now: now))，点击查看详情")
-            .accessibilityLabel("\(provider.name)，\(remainingText(provider, now: now))，\(compactPeriod(provider))，\(railStatus(provider, now: now))")
+            .help("\(provider.name) · \(remainingText(provider, now: now)) · \(railStatus(provider, now: now))\(helpSuffix)，点击查看详情")
+            .accessibilityLabel("\(provider.name)，\(remainingText(provider, now: now))，\(compactPeriod(provider))，\(railStatus(provider, now: now))\(accessibilitySuffix)")
             .popover(isPresented: $showDetails, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
                 RailDetails(provider: provider, now: now, palette: palette)
             }
+            .onChange(of: showDetails) { _, open in PanelController.shared.holdOpen(open) }
     }
 }
 
@@ -238,6 +306,7 @@ struct QuotaRail: View {
                 Text("余量").font(.system(size: 11, weight: .medium)).tracking(1)
                 if demo { Circle().fill(Color(red: 0.85, green: 0.60, blue: 0.34)).frame(width: 4, height: 4) }
             }.frame(height: 20).help(demo ? "设计预览 · 以下均为演示数据" : "真实账户采集结果")
+                .overlay(RailDragSurface())
             VStack(spacing: 3) {
                 ForEach(snapshot.providers) { RailNode(provider: $0, now: now, palette: palette) }
             }
@@ -257,12 +326,13 @@ struct QuotaRail: View {
                             pin: { showOptions = false; pin?() },
                             connections: { showOptions = false; connections?() })
                     }
+                    .onChange(of: showOptions) { _, open in PanelController.shared.holdOpen(open) }
             }.foregroundStyle(palette.secondary).frame(height: 24)
             Text(demo ? "演示" : snapshot.providers.contains(where: { $0.freshness(at: now) == "STALE" || $0.freshness(at: now) == "RESET_PENDING" }) ? "自动 · 有旧值" : busy ? "同步中" : "自动")
-                .font(.system(size: 7)).foregroundStyle(palette.secondary.opacity(0.7)).frame(height: 9)
+                .font(.system(size: 7.5, weight: .medium)).foregroundStyle(palette.secondary.opacity(0.85)).frame(height: 9)
                 .help(demo ? "演示模式不读取账户" : "后台自动更新：额度约每 60 秒，余额约每 120 秒；错误时退避重试")
         }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 88).foregroundStyle(palette.ink)
-            .background(LinearGradient(colors: [palette.background, palette.background.opacity(0.975)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 27))
+            .background(DesktopGlass(dark: dark))
             .overlay(RoundedRectangle(cornerRadius: 27).stroke(palette.border, lineWidth: 1))
             .preferredColorScheme(dark ? .dark : .light)
     }
@@ -276,24 +346,31 @@ struct RailOptions: View {
     var pin: () -> Void
     var connections: () -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             option(demo ? "查看真实数据" : "设计预览", icon: "circle.lefthalf.filled", action: toggleMode)
-            option("切换浅色／深色", icon: "moon", action: toggleTheme)
+            option("外观 · 系统／浅色／深色", icon: "moon", action: toggleTheme)
             option("固定到桌面", icon: "pin", action: pin)
             option("连接设置", icon: "link", action: connections)
-            Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 4)
+            Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 5)
             option("隐藏竖条", icon: "eye.slash", action: { PanelController.shared.hide() })
             option("退出余量", icon: "power", action: { NSApp.terminate(nil) })
-        }.padding(12).frame(width: 190).foregroundStyle(palette.ink)
-            .background(palette.background).preferredColorScheme(palette.dark ? .dark : .light)
+        }.padding(13).frame(width: 216).foregroundStyle(palette.ink)
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.dark ? Material.thickMaterial : Material.regularMaterial)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.surface)
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.border, lineWidth: 1))
+            .preferredColorScheme(palette.dark ? .dark : .light)
     }
     private func option(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: icon).frame(width: 15).foregroundStyle(palette.secondary)
-                Text(title)
+                Image(systemName: icon).frame(width: 16).foregroundStyle(palette.secondary)
+                Text(title).font(.system(size: 12, weight: .medium))
                 Spacer()
-            }.font(.system(size: 11)).padding(.vertical, 7).padding(.horizontal, 5).contentShape(Rectangle())
+            }.padding(.vertical, 8).padding(.horizontal, 6).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }

@@ -2,8 +2,8 @@
 set -eu
 task_root="${0:A:h:h}"
 cd "$task_root"
-swift build -c release --sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk --build-system native
-task_bundle="$task_root/artifacts/余量-v0.3.app"
+swift build -c release --product RexQuota --sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk --build-system native
+task_bundle="$task_root/artifacts/余量-v0.4.3.app"
 mkdir -p "$task_bundle/Contents/MacOS" "$task_bundle/Contents/Resources"
 cp .build/release/RexQuota "$task_bundle/Contents/MacOS/RexQuota"
 cp packaging/Info.plist "$task_bundle/Contents/Info.plist"

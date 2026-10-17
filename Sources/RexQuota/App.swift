@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import QuotaCore
 import QuotaRuntime
+import Combine
 
 private let projectRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
@@ -142,16 +143,35 @@ final class QuotaStore: ObservableObject {
 
 struct Palette {
     let dark: Bool
-    var ink: Color { dark ? Color(red: 0.92, green: 0.93, blue: 0.96) : Color(red: 0.13, green: 0.16, blue: 0.22) }
-    var secondary: Color { dark ? Color(red: 0.58, green: 0.62, blue: 0.68) : Color(red: 0.43, green: 0.47, blue: 0.54) }
+    var ink: Color { dark ? Color(red: 0.93, green: 0.94, blue: 0.97) : Color(red: 0.11, green: 0.14, blue: 0.20) }
+    // Secondary text is still grey, but with enough contrast to read at 10-12 pt on
+    // frosted surfaces and on the translucent rail; the old values washed out.
+    var secondary: Color { dark ? Color(red: 0.73, green: 0.76, blue: 0.81) : Color(red: 0.26, green: 0.30, blue: 0.36) }
     var background: Color { dark ? Color(red: 0.085, green: 0.10, blue: 0.125) : Color(red: 0.97, green: 0.97, blue: 0.965) }
     var card: Color { dark ? Color.white.opacity(0.035) : Color.white.opacity(0.9) }
-    var border: Color { dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045) }
-    var track: Color { dark ? Color.white.opacity(0.085) : Color.black.opacity(0.055) }
+    var border: Color { dark ? Color.white.opacity(0.10) : Color.black.opacity(0.055) }
+    var track: Color { dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08) }
     var accent: Color { Color(red: 0.35, green: 0.51, blue: 0.93) }
+    // Amber is the one low-quota signal across rings, dots and detail rows. Dark mode
+    // uses a brighter amber; light mode uses a deeper cognac so it stays legible.
+    var low: Color { dark ? Color(red: 0.96, green: 0.72, blue: 0.40) : Color(red: 0.63, green: 0.35, blue: 0.06) }
+    // Detail popovers need a bounded surface: frosted glass over an arbitrary wallpaper
+    // is not a reliable background for small grey text. This keeps the blur visible but
+    // pins the tone near the warm-paper / graphite palette.
+    var surface: Color { dark ? Color(red: 0.10, green: 0.115, blue: 0.145).opacity(0.92) : Color(red: 0.985, green: 0.982, blue: 0.972).opacity(0.92) }
+    var inset: Color { dark ? Color.white.opacity(0.055) : Color.black.opacity(0.045) }
 }
 
-func providerColor(_ id: String) -> Color {
+func providerColor(_ id: String, dark: Bool = true) -> Color {
+    if !dark {
+        switch id {
+        case "claude": return Color(red: 0.63, green: 0.31, blue: 0.20)
+        case "codex": return Color(red: 0.12, green: 0.43, blue: 0.35)
+        case "agy": return Color(red: 0.30, green: 0.35, blue: 0.75)
+        case "grok": return Color(red: 0.38, green: 0.32, blue: 0.47)
+        default: return Color(red: 0.15, green: 0.35, blue: 0.68)
+        }
+    }
     switch id {
     case "claude": return Color(red: 0.78, green: 0.48, blue: 0.35)
     case "codex": return Color(red: 0.27, green: 0.61, blue: 0.53)
@@ -165,20 +185,7 @@ func remainingText(_ p: ProviderSnapshot, now: Date) -> String {
     if let balance = p.balance {
         return (p.currency == "CNY" ? "¥" : p.currency == "USD" ? "$" : "") + balance
     }
-    if let remaining = p.primary?.usableRemaining(at: now) { return String(format: "%.0f%%", remaining) }
-    return "—"
-}
-
-func resetDescription(_ epoch: Double?, now: Date) -> String {
-    guard let epoch else { return "重置时间未提供" }
-    let delta = epoch - now.timeIntervalSince1970
-    guard delta > 0 else { return "已到重置时间 · 等待确认" }
-    if delta < 60 { return "不足 1 分钟后重置" }
-    let minutes = Int(ceil(delta / 60))
-    if minutes < 60 { return "\(minutes) 分钟后重置" }
-    if minutes < 1440 { return "\(minutes / 60) 小时 \(minutes % 60) 分钟后重置" }
-    let formatter = DateFormatter(); formatter.locale = Locale(identifier: "zh_CN"); formatter.dateFormat = "EEE HH:mm"
-    return "\(formatter.string(from: Date(timeIntervalSince1970: epoch))) 重置"
+    return p.primary?.usableRemaining(at: now).map(QuotaFormatting.percent) ?? "—"
 }
 
 struct ProviderRow: View {
@@ -239,7 +246,7 @@ struct ProviderRow: View {
                     }
                 }.frame(height: 4)
                 HStack(spacing: 5) {
-                    Text(window.label + " · " + resetDescription(window.resetsAt, now: now))
+                    Text(window.label + " · " + QuotaFormatting.resetDescription(window.resetsAt, now: now))
                     Spacer(minLength: 0)
                     Text(freshLabel).foregroundStyle(state == "STALE" ? Color.orange : palette.secondary)
                 }.font(.system(size: 9)).foregroundStyle(palette.secondary)
@@ -311,7 +318,7 @@ struct QuotaPanel: View {
                 if demo {
                     Text("设计预览 · 以下均为演示数据")
                 } else if let next = nextReset {
-                    Text("下一次恢复  " + next.0 + " · " + resetDescription(next.1, now: now))
+                    Text("下一次恢复  " + next.0 + " · " + QuotaFormatting.resetDescription(next.1, now: now))
                 } else { Text("真实额度 · 等待可确认的数据") }
             }.font(.system(size: 10)).foregroundStyle(palette.secondary).padding(.bottom, 18)
             VStack(spacing: 8) { ForEach(snapshot.providers) { ProviderRow(provider: $0, now: now, palette: palette) } }
@@ -343,10 +350,17 @@ struct QuotaPanel: View {
 
 struct LivePanel: View {
     @ObservedObject var store: QuotaStore
+    @ObservedObject private var controller = PanelController.shared
+    var desktop = false
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { timeline in
+            if desktop && controller.collapsed {
+                EdgeHandle(dock: controller.dock,
+                    dark: store.theme == 0 ? systemScheme == .dark : store.theme == 2,
+                    reveal: { controller.reveal() }).frame(width: 14, height: 44)
+            } else {
             QuotaRail(snapshot: store.displaySnapshot,
                 demo: store.demo, dark: store.theme == 0 ? systemScheme == .dark : store.theme == 2,
                 now: timeline.date, busy: store.busy, message: store.message,
@@ -354,38 +368,9 @@ struct LivePanel: View {
                 toggleTheme: { store.theme = (store.theme + 1) % 3 },
                 refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) },
                 connections: { openWindow(id: "connections"); NSApp.activate(ignoringOtherApps: true) })
+                .onHover { if desktop { controller.hover($0) } }
+            }
         }
-    }
-}
-
-@MainActor
-final class PanelController {
-    static let shared = PanelController()
-    private var window: NSWindow?
-    func hide() { window?.orderOut(nil) }
-    func show(store: QuotaStore) {
-        if window == nil {
-            let hosting = NSHostingView(rootView: LivePanel(store: store))
-            let frame = NSRect(origin: .zero, size: hosting.fittingSize)
-            let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.title = "余量"
-            panel.contentView = hosting
-            panel.backgroundColor = .clear
-            panel.isOpaque = false
-            panel.hasShadow = true
-            panel.isMovableByWindowBackground = true
-            panel.hidesOnDeactivate = false
-            panel.isReleasedWhenClosed = false
-            panel.level = .floating
-            if let screen = NSScreen.main?.visibleFrame {
-                let x = max(screen.minX + 12, screen.maxX - frame.width - 18)
-                let y = max(screen.minY + 12, screen.midY - frame.height / 2)
-                panel.setFrameOrigin(NSPoint(x: x, y: y))
-            } else { panel.center() }
-            window = panel
-        }
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 }
 
@@ -395,7 +380,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var observers: [NSObjectProtocol] = []
     private var shuttingDown = false
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let store = Self.store { PanelController.shared.show(store: store); store.start() }
+        if let store = Self.store {
+            PanelController.shared.show(store: store)
+            if ProcessInfo.processInfo.arguments.contains("--verify-widget") {
+                Task { @MainActor in
+                    do { try await PanelController.shared.verifyWidget(); exit(0) }
+                    catch { print("Widget verification failed: \(error)"); exit(1) }
+                }
+            } else { store.start() }
+        }
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in Task { @MainActor in Self.store?.suspend() } })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in Task { @MainActor in Self.store?.resume() } })
@@ -448,12 +441,21 @@ func exportPreviews() throws {
     try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
     let now = Date()
     let store = QuotaStore()
+    // Synthetic only, never account data: an independent model-group bucket is exhausted
+    // while the shared 5h pool is healthy. Gemini 4 Argon can reach exactly this state.
+    var lowSnapshot = QuotaSnapshot.demo(at: now)
+    lowSnapshot.providers[2].windows[2].remainingPercent = 0
     let views: [(String, AnyView)] = [
         ("rail-board", AnyView(RailDesignBoard(snapshot: .demo(at: now), demo: true, now: now))),
         ("rail-light", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: false, now: now))),
         ("rail-dark", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: true, now: now))),
         ("rail-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[0], now: now, palette: Palette(dark: true)))),
         ("rail-antigravity-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[2], now: now, palette: Palette(dark: true)))),
+        ("rail-antigravity-low-detail", AnyView(RailDetails(provider: lowSnapshot.providers[2], now: now, palette: Palette(dark: true)))),
+        ("rail-antigravity-low-detail-light", AnyView(RailDetails(provider: lowSnapshot.providers[2], now: now, palette: Palette(dark: false)))),
+        ("rail-options-dark", AnyView(RailOptions(palette: Palette(dark: true), demo: true, toggleMode: {}, toggleTheme: {}, pin: {}, connections: {}))),
+        ("rail-options-light", AnyView(RailOptions(palette: Palette(dark: false), demo: true, toggleMode: {}, toggleTheme: {}, pin: {}, connections: {}))),
+        ("rail-low", AnyView(QuotaRail(snapshot: lowSnapshot, demo: true, dark: true, now: now))),
         ("rail-live", AnyView(RailDesignBoard(snapshot: store.snapshot, demo: false, now: now)))
     ]
     for (name, view) in views {
@@ -471,6 +473,7 @@ func exportPreviews() throws {
 struct RexQuotaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var store: QuotaStore
+    @ObservedObject private var controller = PanelController.shared
     init() {
         let model = QuotaStore()
         _store = StateObject(wrappedValue: model)
@@ -481,7 +484,7 @@ struct RexQuotaApp: App {
         }
     }
     var body: some Scene {
-        MenuBarExtra {
+        MenuBarExtra(isInserted: Binding(get: { controller.dock != .top }, set: { _ in })) {
             LivePanel(store: store)
         } label: {
             // A TimelineView inside the status-item label triggers a macOS layout/update loop.

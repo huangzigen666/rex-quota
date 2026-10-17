@@ -10,6 +10,7 @@ let package = Package(
         .target(name: "QuotaRuntime", dependencies: ["QuotaCore"]),
         .executableTarget(name: "RexQuota", dependencies: ["QuotaCore", "QuotaRuntime"], resources: [.process("Resources")]),
         .executableTarget(name: "QuotaNativeProbe", dependencies: ["QuotaCore", "QuotaRuntime"]),
+        .executableTarget(name: "QuotaRuntimeChecks", dependencies: ["QuotaRuntime"], path: "Tests/QuotaRuntimeChecks"),
         .executableTarget(name: "QuotaCoreChecks", dependencies: ["QuotaCore"], path: "Tests/QuotaCoreTests")
     ]
 )

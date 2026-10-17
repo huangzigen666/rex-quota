@@ -6,17 +6,38 @@ import QuotaCore
 
 public enum Credentials {
     public static let service = "local.rex.quota.deepseek"
+    // SecKeychain's interaction setting is process-wide. Serialize reads and writes
+    // so a user-initiated save cannot overlap a silent scheduled read.
+    private static let keychainLock = NSLock()
     public static func read(service: String, account: String? = nil) -> Data? {
+        read(service: service, account: account, copyMatching: SecItemCopyMatching)
+    }
+    // A test seam at the Security boundary; production always uses SecItemCopyMatching.
+    package static func read(service: String, account: String? = nil,
+                     copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus) -> Data? {
+        keychainLock.lock()
+        defer { keychainLock.unlock() }
+        // LAContext suppresses modern authentication, but file-based macOS keychains
+        // also have legacy ACL/unlock dialogs. Fail closed if we cannot disable them.
+        var previous: DarwinBoolean = false
+        guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+              SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return nil }
+        defer { _ = SecKeychainSetUserInteractionAllowed(previous.boolValue) }
         let context = LAContext(); context.interactionNotAllowed = true
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
             kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecUseAuthenticationContext as String: context]
+            kSecUseAuthenticationContext as String: context,
+            // Compatibility fallback: on this macOS, LAContext's setter reads back
+            // false. The query itself must also explicitly refuse authentication UI.
+            kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
         if let account { query[kSecAttrAccount as String] = account }
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        guard copyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
         return result as? Data
     }
     public static func saveDeepSeek(_ key: String) -> Bool {
+        keychainLock.lock()
+        defer { keychainLock.unlock() }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "api-key"]
         let changes: [String: Any] = [kSecValueData as String: Data(key.utf8)]
         let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
@@ -54,8 +75,10 @@ public struct ProviderClient: Sendable {
                 return try QuotaParsing.codex(raw)
             case "claude":
                 if let relay = try relay("claude") { return relay }
-                guard let data = Credentials.read(service: "Claude Code-credentials"),
-                    let oauth = try QuotaParsing.object(data)["claudeAiOauth"] as? [String: Any],
+                guard let data = Credentials.read(service: "Claude Code-credentials") else {
+                    return QuotaParsing.unavailable(id, status: "NEEDS_AUTH", note: "现有登录或钥匙串权限不可用；已跳过读取，不弹出密码框", source: "Claude OAuth usage")
+                }
+                guard let oauth = try QuotaParsing.object(data)["claudeAiOauth"] as? [String: Any],
                     let token = oauth["accessToken"] as? String, !token.isEmpty else { throw QuotaFailure.needsAuth }
                 if let expires = oauth["expiresAt"] as? Double, expires > 0, expires <= Date().timeIntervalSince1970 * 1000 { throw QuotaFailure.needsAuth }
                 return try QuotaParsing.claude(await request("https://api.anthropic.com/api/oauth/usage", token: token, beta: true))
@@ -79,7 +102,7 @@ public struct ProviderClient: Sendable {
             case "deepseek":
                 let saved = Credentials.read(service: Credentials.service, account: "api-key").flatMap { String(data: $0, encoding: .utf8) }
                 guard let key = saved ?? environment["DEEPSEEK_API_KEY"], !key.isEmpty else {
-                    return QuotaParsing.unavailable(id, status: "BLOCKED_INPUT", note: "请在连接设置中保存已有 API 密钥；仅存入本机钥匙串", source: "DeepSeek 官方 API")
+                    return QuotaParsing.unavailable(id, status: "BLOCKED_INPUT", note: "密钥未保存或钥匙串暂不可读；已跳过读取，不弹出密码框", source: "DeepSeek 官方 API")
                 }
                 return try QuotaParsing.deepseek(await request("https://api.deepseek.com/user/balance", token: key))
             case "grok":

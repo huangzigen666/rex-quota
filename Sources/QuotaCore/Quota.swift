@@ -34,6 +34,17 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         self.note = note; self.windows = windows; self.balance = balance; self.currency = currency
     }
     public var primary: QuotaWindow? { windows.first(where: { $0.windowMinutes == 300 }) ?? windows.first }
+    // An independent bucket (for example Gemini 4 Argon's separate weekly quota)
+    // must be able to raise a low-quota signal even when the primary 5h pool is healthy.
+    public func lowWindows(at now: Date, threshold: Double = LowQuota.threshold) -> [QuotaWindow] {
+        windows.filter { window in
+            guard let value = window.usableRemaining(at: now) else { return false }
+            return value < threshold
+        }
+    }
+    public func hasLowQuota(at now: Date, threshold: Double = LowQuota.threshold) -> Bool {
+        !lowWindows(at: now, threshold: threshold).isEmpty
+    }
     public func freshness(at now: Date) -> String {
         guard status == "LIVE" || status == "SNAPSHOT", let observedAt else { return status }
         if let window = primary, let reset = window.resetsAt, reset <= now.timeIntervalSince1970 { return "RESET_PENDING" }
@@ -97,7 +108,11 @@ public struct QuotaSnapshot: Codable, Sendable {
             ProviderSnapshot(id: "codex", name: "Codex", status: "DEMO", source: "演示数据", observedAt: timestamp - 8,
                 note: "ChatGPT · Codex", windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 42, windowMinutes: 300, resetsAt: timestamp + 2880), QuotaWindow(id: "week", label: "本周", remainingPercent: 72, windowMinutes: 10080, resetsAt: timestamp + 387000)]),
             ProviderSnapshot(id: "agy", name: "Antigravity", status: "DEMO", source: "演示数据", observedAt: timestamp - 24,
-                note: "Gemini · 模型额度", windows: [QuotaWindow(id: "gemini", label: "5 小时", remainingPercent: 81, windowMinutes: 300, resetsAt: timestamp + 11940), QuotaWindow(id: "week", label: "本周", remainingPercent: 63, windowMinutes: 10080, resetsAt: timestamp + 453000)]),
+                note: "模型分组额度 · 组内共享，组间独立", windows: [
+                    QuotaWindow(id: "gemini-5h", label: "Gemini Models · 5 小时", remainingPercent: 81, windowMinutes: 300, resetsAt: timestamp + 11940),
+                    QuotaWindow(id: "gemini-weekly", label: "Gemini Models · 本周", remainingPercent: 63, windowMinutes: 10080, resetsAt: timestamp + 453000),
+                    QuotaWindow(id: "gemini-argon-weekly", label: "Gemini 4 Argon · 本周", remainingPercent: 37, windowMinutes: 10080, resetsAt: timestamp + 377000)
+                ]),
             ProviderSnapshot(id: "grok", name: "Grok Bot", status: "DEMO", source: "演示数据", observedAt: timestamp - 30,
                 note: "账户 · 周额度", windows: [QuotaWindow(id: "week", label: "本周", remainingPercent: 57, windowMinutes: 10080, resetsAt: timestamp + 203000)]),
             ProviderSnapshot(id: "deepseek", name: "DeepSeek", status: "DEMO", source: "演示数据", observedAt: timestamp - 16,

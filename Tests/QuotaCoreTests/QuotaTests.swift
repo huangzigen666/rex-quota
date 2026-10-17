@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import QuotaCore
 
 struct CheckFailure: Error { let message: String }
@@ -103,6 +104,90 @@ struct QuotaTests {
         try await Task.sleep(for: .milliseconds(100)); task.cancel()
         do { _ = try await task.value; throw CheckFailure(message: "cancellation ignored") } catch QuotaFailure.cancelled { }
     }
+    func testDockingAndWarnings() throws {
+        // A second display may have negative coordinates and a side Dock changes visibleFrame.
+        let screen = CGRect(x: -1440, y: 0, width: 1440, height: 900)
+        let visible = CGRect(x: -1440, y: 60, width: 1380, height: 816)
+        try expect(RailDock.target(frame: CGRect(x: -1440, y: 200, width: 88, height: 528), screen: screen, visible: visible) == .left, "left physical edge docks")
+        try expect(RailDock.target(frame: CGRect(x: -88, y: 200, width: 88, height: 528), screen: screen, visible: visible) == .right, "right physical edge docks")
+        try expect(RailDock.target(frame: CGRect(x: -700, y: 350, width: 88, height: 528), screen: screen, visible: visible) == .top, "top takes menu bar inset into account")
+        try expect(RailDock.target(frame: CGRect(x: -700, y: 200, width: 88, height: 528), screen: screen, visible: visible) == .floating, "ordinary desktop move does not dock")
+        let tab = RailDock.right.panelFrame(size: CGSize(width: 88, height: 528), screen: screen, visible: visible, centerY: 850, collapsed: true)
+        try expect(tab.maxX == screen.maxX && tab.width == 14 && tab.height == 44 && tab.maxY <= visible.maxY, "pull tab stays accessible on physical edge")
+        var provider = ProviderSnapshot(id: "codex", name: "Codex", status: "LIVE", source: "fixture", observedAt: 1000,
+            windows: [QuotaWindow(id: "5h", label: "5h", remainingPercent: 70), QuotaWindow(id: "week", label: "week", remainingPercent: 9.9)])
+        func snapshot(_ value: ProviderSnapshot) -> QuotaSnapshot { QuotaSnapshot(providers: [value]) }
+        var latch = QuotaWarningLatch()
+        try expect(latch.update(snapshot: snapshot(provider), at: now), "low secondary bucket triggers warning")
+        try expect(!latch.update(snapshot: snapshot(provider), at: now), "same low quota never repeatedly pops out")
+        var stale = provider; stale.refreshIssue = "offline"
+        try expect(!latch.update(snapshot: snapshot(stale), at: now), "failed refresh cannot pop out or reset acknowledgement")
+        try expect(!latch.update(snapshot: snapshot(provider), at: now), "reconnecting with same low value is not a new warning")
+        provider.windows[1].remainingPercent = 10
+        try expect(!latch.update(snapshot: snapshot(provider), at: now), "exactly 10 percent is not below threshold")
+        provider.windows[1].remainingPercent = 0
+        try expect(latch.update(snapshot: snapshot(provider), at: now), "recovery then a new dip rearms warning")
+        for status in ["DEMO", "ERROR", "NOT_CONNECTED"] {
+            provider.status = status
+            try expect(LowQuota.keys(in: snapshot(provider), at: now).isEmpty, "unverified or demo data never warns")
+        }
+        provider.status = "LIVE"; provider.observedAt = 800
+        try expect(LowQuota.keys(in: snapshot(provider), at: now).isEmpty, "old source never warns")
+        provider.observedAt = 1000; provider.windows[1].resetsAt = 999
+        try expect(LowQuota.keys(in: snapshot(provider), at: now).isEmpty, "reset-pending bucket never warns")
+        var money = ProviderSnapshot(id: "deepseek", name: "DeepSeek", status: "LIVE", source: "fixture", observedAt: 1000, balance: "4.99", currency: "CNY")
+        try expect(!LowQuota.keys(in: snapshot(money), at: now).isEmpty, "CNY below five warns")
+        for value in ["5.00", "NaN", "-1", "unknown"] {
+            money.balance = value
+            try expect(LowQuota.keys(in: snapshot(money), at: now).isEmpty, "boundary or invalid money never warns")
+        }
+        money.balance = "4.99"; money.currency = "USD"
+        try expect(LowQuota.keys(in: snapshot(money), at: now).isEmpty, "five yuan must not become five dollars")
+    }
+    func testAgyGemini4ArgonGroup() throws {
+        // Shape observed from agy 1.4.1 `/usage` on 2026-10-18; values are synthetic.
+        // Argon joined as a third group whose weekly bucket is separate from the shared pools.
+        let raw = #"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.99,"reset_time":"2030-01-01T00:00:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.97,"reset_time":"2030-01-01T00:00:00Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2030-01-02T00:00:00Z"},{"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]},{"name":"Gemini 4 Argon","buckets":[{"id":"gemini-argon-wtu-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2030-01-03T00:00:00Z"}]}]}}}"#
+        let agy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now)
+        try expect(agy.primary?.id == "gemini-5h", "shared 5h remains the primary ring value")
+        try expect(agy.windows.count == 4, "disabled 5h is dropped and the Argon bucket joins the list")
+        let argon = agy.windows.first { $0.id == "gemini-argon-wtu-weekly" }
+        try expect(argon?.label == "Gemini 4 Argon · 本周", "new model group keeps its own name and weekly period")
+        try expect(argon?.remainingPercent == 0 && argon?.windowMinutes == 10080, "Argon fraction is remaining allowance, not usage")
+        try expect(argon?.resetsAt == ISO8601DateFormatter().date(from: "2030-01-03T00:00:00Z")?.timeIntervalSince1970, "Argon reset time preserved")
+        try expect(agy.note.contains("组内共享，组间独立"), "note does not claim one shared pool across independent groups")
+    }
+    func testIndependentBucketRaisesLowQuota() throws {
+        let provider = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "fixture", observedAt: 990,
+            windows: [
+                QuotaWindow(id: "gemini-5h", label: "Gemini Models · 5 小时", remainingPercent: 97, windowMinutes: 300),
+                QuotaWindow(id: "gemini-weekly", label: "Gemini Models · 本周", remainingPercent: 99, windowMinutes: 10080),
+                QuotaWindow(id: "3p-weekly", label: "Claude and GPT models · 本周", remainingPercent: 0, windowMinutes: 10080),
+                QuotaWindow(id: "gemini-argon-wtu-weekly", label: "Gemini 4 Argon · 本周", remainingPercent: 0, windowMinutes: 10080)
+            ])
+        try expect(provider.hasLowQuota(at: now), "independent Argon bucket is not masked by a healthy 5h pool")
+        try expect(provider.lowWindows(at: now).map(\.id) == ["3p-weekly", "gemini-argon-wtu-weekly"], "each exhausted bucket stays separate")
+        let keys = LowQuota.keys(in: QuotaSnapshot(providers: [provider]), at: now)
+        try expect(keys == ["agy:3p-weekly", "agy:gemini-argon-wtu-weekly"], "warning keys use bucket ids, not only the primary window")
+        var expired = provider; expired.windows[3].resetsAt = 999
+        try expect(!expired.lowWindows(at: now).contains { $0.id == "gemini-argon-wtu-weekly" }, "reset-pending bucket is not current low quota")
+        var healthy = provider; healthy.windows[3].remainingPercent = 12
+        try expect(healthy.lowWindows(at: now).map(\.id) == ["3p-weekly"], "12 percent is not below the 10 percent threshold")
+    }
+    func testResetDescriptionBeyondADayCarriesDate() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let earlier = calendar.date(from: DateComponents(year: 2026, month: 10, day: 18, hour: 6, minute: 26))!
+        try expect(QuotaFormatting.resetDescription(nil, now: earlier, calendar: calendar) == "重置时间未提供", "missing reset stays unknown")
+        try expect(QuotaFormatting.resetDescription(earlier.timeIntervalSince1970 - 5, now: earlier, calendar: calendar) == "已到重置时间 · 等待确认", "past reset waits for confirmation")
+        try expect(QuotaFormatting.resetDescription(earlier.timeIntervalSince1970 + 30, now: earlier, calendar: calendar) == "不足 1 分钟后重置", "sub-minute reset stays relative")
+        try expect(QuotaFormatting.resetDescription(earlier.timeIntervalSince1970 + 1800, now: earlier, calendar: calendar) == "30 分钟后重置", "minute reset stays relative")
+        try expect(QuotaFormatting.resetDescription(earlier.timeIntervalSince1970 + 3 * 3600 + 44 * 60, now: earlier, calendar: calendar) == "3 小时 44 分钟后重置", "hour reset stays relative")
+        // 2026-10-25 is the next Sunday, seven days out, exactly like the real Argon reset
+        // when read on 2026-10-18 (a Sunday). A weekday-only label read as today/past.
+        let nextSunday = calendar.date(from: DateComponents(year: 2026, month: 10, day: 25, hour: 2, minute: 8))!
+        try expect(QuotaFormatting.resetDescription(nextSunday.timeIntervalSince1970, now: earlier, calendar: calendar) == "10月25日 02:08 重置", "week-out reset must carry its calendar date")
+    }
     static func main() async throws {
         let checks = QuotaTests()
         try checks.testExpiredWindowNeverInventsFullAllowance()
@@ -111,8 +196,12 @@ struct QuotaTests {
         try checks.testSnapshotBecomesStaleEvenWithoutUIRefresh()
         try checks.testCurrencyCannotBeConfusedWithAllowance()
         try checks.testNativeParsers()
+        try checks.testAgyGemini4ArgonGroup()
+        try checks.testIndependentBucketRaisesLowQuota()
+        try checks.testResetDescriptionBeyondADayCarriesDate()
         try checks.testRefreshLedger()
+        try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("8 Swift check groups passed (domain, native parsers, refresh ledger, real child transport).")
+        print("12 Swift check groups passed (domain, native parsers, Argon group, independent low quota, reset format, refresh ledger, docking/warnings, real child transport).")
     }
 }

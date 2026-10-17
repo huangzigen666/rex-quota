@@ -113,7 +113,7 @@ public enum QuotaParsing {
             }
         }
         guard !windows.isEmpty else { throw QuotaFailure.invalidResponse }
-        return ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "Antigravity CLI /usage · 只读命令", observedAt: now.timeIntervalSince1970, note: "模型分组共享额度 · 5h 与每周同时约束", windows: windows)
+        return ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "Antigravity CLI /usage · 只读命令", observedAt: now.timeIntervalSince1970, note: "模型分组额度 · 组内共享，组间独立", windows: windows)
     }
     public static func deepseek(_ data: Data, at now: Date = Date()) throws -> ProviderSnapshot {
         let result = try object(data)
