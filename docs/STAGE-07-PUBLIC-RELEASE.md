@@ -45,7 +45,11 @@
 - 页面：`https://www.huanghao.ink/tools/`（站点仓库 `codex-workspace/website/app/tools/page.tsx`）。
 - 静态资源：`public/tools/*.webp`（演示数据截图，未使用真实账户值）、`public/downloads/RexQuota-v0.4.3-macos-universal.zip`。
 - 页面明确写出：macOS 14+、通用包、未公证、Windows 暂不支持、数据来源与边界。
-- 站点构建通过 `npm run build` 的封版检查后部署；线上可访问性需部署后读回。
+- 站点构建通过 `npm run build` 的封版检查后部署；线上已读回：
+  - `https://www.huanghao.ink/tools/` → HTTP 200，标题「工具 · 余量 RexQuota · 黄昊」，canonical 为 `https://www.huanghao.ink/tools/`；
+  - 首页与作品页导航出现「工具」链接，`sitemap.xml` 包含 `/tools/`，`llms.txt` 包含工具页索引；
+  - `https://www.huanghao.ink/downloads/RexQuota-v0.4.3-macos-universal.zip` → HTTP 200，下载后 SHA-256 与本地 `f1d6c609…2211ec` 一致，zip 完整性检查通过（解压为 `余量.app`）；
+  - 桌面 1440 px 与手机 390 px（CDP 设备模拟）截图已查看：无横向溢出，深浅主题分别显示对应截图。
 
 ## 边界
 
