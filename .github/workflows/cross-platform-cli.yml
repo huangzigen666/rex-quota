@@ -1,0 +1,55 @@
+name: cross-platform-cli
+
+on:
+  push:
+    branches: [feature/cross-platform-cli, main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  portable-tests:
+    name: portable (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --version
+      - run: node --test Tests/providers.test.mjs Tests/cli.test.mjs
+      - run: node scripts/quota-cli.mjs doctor --json
+      - run: node scripts/quota-cli.mjs read --all --json
+
+  windows-binary:
+    name: windows compiled CLI
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun --version
+      - run: bun build --compile --target=bun-windows-x64 scripts/quota-cli.mjs --outfile dist/cli/quota-windows-x64.exe
+      - run: ./dist/cli/quota-windows-x64.exe version
+      - shell: pwsh
+        run: |
+          ./dist/cli/quota-windows-x64.exe doctor --json | Out-File -Encoding utf8 doctor.json
+          Get-Content doctor.json | ConvertFrom-Json | Select-Object platform, arch, runtime
+          $snapshot = ./dist/cli/quota-windows-x64.exe read --all --json | ConvertFrom-Json
+          if ($snapshot.providers.Count -ne 5) { throw "expected 5 providers, got $($snapshot.providers.Count)" }
+          $snapshot.providers | ForEach-Object { "$($_.id) => $($_.status)" }
+
+  macos-app-checks:
+    name: macOS app checks
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift build
+      - run: swift run QuotaCoreChecks
+      - run: swift run QuotaRuntimeChecks

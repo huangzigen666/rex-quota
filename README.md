@@ -14,6 +14,21 @@ v0.4.1 修复定时读取时的钥匙串密码弹窗：同时禁止传统 macOS 
 
 公开下载页：https://www.huanghao.ink/tools/ 。公证准备见 `docs/NOTARIZATION.md`（当前被 Developer ID/notarytool 账号材料阻塞），跨平台版本见 `docs/CROSS-PLATFORM-PLAN.md` 与 Issue #1。
 
+## 跨平台 CLI（phase 1，实验）
+
+Windows 数据层的第一个可运行切片在 `feature/cross-platform-cli` 分支：
+
+```sh
+node scripts/quota-cli.mjs doctor
+node scripts/quota-cli.mjs read --all --json
+node scripts/quota-cli.mjs read --provider deepseek --json
+```
+
+- 纯 Node 实现，无 `/bin/sh`、无 macOS `security`；JSON 与 App 快照同构，供后续 Windows 托盘消费。
+- 独立二进制：`zsh scripts/build-cli.sh`（Bun cross-compile）→ `dist/cli/quota-bun-windows-x64.exe` 等，目标机不需要 Node。
+- Windows 当前能力：DeepSeek 余额（`DEEPSEEK_API_KEY`）、`doctor`；Codex/Antigravity 取决于本机是否有对应 CLI 的 Windows 版，Claude 用 `CLAUDE_CODE_CREDENTIALS_FILE`，Grok 仍 `UNSUPPORTED`。
+- CI：`.github/workflows/cross-platform-cli.yml` 在 ubuntu/macos/windows 跑测试，并在 `windows-latest` 编译并执行 Windows exe。
+
 ## 平台与公开下载
 
 只支持 macOS 14（Sonoma）及以上，提供 arm64 + x86_64 通用包；公开下载页见 https://www.huanghao.ink/tools/ 。**Windows 不受支持**：这是原生 AppKit / SwiftUI 应用，依赖 macOS 菜单栏、系统钥匙串、`NSVisualEffectView` 毛玻璃与 POSIX 子进程环境，没有 Windows 构建，`swift build --triple x86_64-unknown-windows-msvc` 在本机也因无 Windows SDK 直接失败。若要做 Windows 版，需要另起跨平台实现（例如 Tauri / WinUI）并替换凭据存储为 Windows Credential Manager/DPAPI，不能靠打包现有 `.app` 解决。详见 `docs/STAGE-07-PUBLIC-RELEASE.md`。
