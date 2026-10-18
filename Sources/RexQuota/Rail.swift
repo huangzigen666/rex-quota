@@ -142,6 +142,7 @@ struct RailDetails: View {
     let provider: ProviderSnapshot
     let now: Date
     let palette: Palette
+    @State private var topUpIssue: String?
     // Low independent buckets (for example an exhausted Gemini 4 Argon weekly quota)
     // are shown first and in amber instead of being buried below healthy rows.
     private var secondaryWindows: [QuotaWindow] {
@@ -190,6 +191,26 @@ struct RailDetails: View {
                 Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.note)
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if ProviderLinks.topUpURL(for: provider.id) != nil {
+                VStack(alignment: .leading, spacing: 5) {
+                    Button(action: openTopUp) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "creditcard").font(.system(size: 10, weight: .semibold))
+                            Text("去开放平台充值").font(.system(size: 11, weight: .semibold))
+                            Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .bold))
+                        }
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 11).padding(.vertical, 6)
+                        .background(palette.accent.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().stroke(palette.accent.opacity(0.32), lineWidth: 1))
+                    }.buttonStyle(.plain)
+                        .help("在浏览器打开 DeepSeek 开放平台「充值」页；登录后可用支付宝/微信扫码支付")
+                    if let topUpIssue {
+                        Text(topUpIssue).font(.system(size: 10)).foregroundStyle(palette.low)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                }
             }
             if let lowSummary {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -241,6 +262,14 @@ struct RailDetails: View {
             .background { surface }
             .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(palette.border, lineWidth: 1))
             .preferredColorScheme(palette.dark ? .dark : .light)
+    }
+    private func openTopUp() {
+        guard let url = ProviderLinks.topUpURL(for: provider.id) else { return }
+        if NSWorkspace.shared.open(url) {
+            topUpIssue = nil
+        } else {
+            topUpIssue = "未能打开浏览器，可手动访问 " + url.absoluteString
+        }
     }
 }
 

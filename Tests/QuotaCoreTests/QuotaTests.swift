@@ -174,6 +174,12 @@ struct QuotaTests {
         var healthy = provider; healthy.windows[3].remainingPercent = 12
         try expect(healthy.lowWindows(at: now).map(\.id) == ["3p-weekly"], "12 percent is not below the 10 percent threshold")
     }
+    func testProviderLinks() throws {
+        try expect(ProviderLinks.topUpURL(for: "deepseek")?.absoluteString == "https://platform.deepseek.com/top_up", "DeepSeek top-up uses the URL linked by the official FAQ")
+        for id in ["claude", "codex", "agy", "grok", "unknown", ""] {
+            try expect(ProviderLinks.topUpURL(for: id) == nil, "no guessed top-up URL for \(id)")
+        }
+    }
     func testResetDescriptionBeyondADayCarriesDate() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -198,10 +204,11 @@ struct QuotaTests {
         try checks.testNativeParsers()
         try checks.testAgyGemini4ArgonGroup()
         try checks.testIndependentBucketRaisesLowQuota()
+        try checks.testProviderLinks()
         try checks.testResetDescriptionBeyondADayCarriesDate()
         try checks.testRefreshLedger()
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("12 Swift check groups passed (domain, native parsers, Argon group, independent low quota, reset format, refresh ledger, docking/warnings, real child transport).")
+        print("13 Swift check groups passed (domain, native parsers, Argon group, independent low quota, provider links, reset format, refresh ledger, docking/warnings, real child transport).")
     }
 }

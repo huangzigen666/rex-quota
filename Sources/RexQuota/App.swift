@@ -458,6 +458,14 @@ func exportPreviews() throws {
         ("rail-low", AnyView(QuotaRail(snapshot: lowSnapshot, demo: true, dark: true, now: now))),
         ("rail-light-solid", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: false, now: now, previewSolid: true))),
         ("rail-dark-solid", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: true, now: now, previewSolid: true))),
+        ("dock-collapsed-light", AnyView(PreviewDockShowcase(dark: false, revealed: false, now: now))),
+        ("dock-collapsed-dark", AnyView(PreviewDockShowcase(dark: true, revealed: false, now: now))),
+        ("dock-revealed-light", AnyView(PreviewDockShowcase(dark: false, revealed: true, now: now))),
+        ("dock-revealed-dark", AnyView(PreviewDockShowcase(dark: true, revealed: true, now: now))),
+        ("menubar-light", AnyView(PreviewMenuBarShowcase(dark: false, now: now))),
+        ("menubar-dark", AnyView(PreviewMenuBarShowcase(dark: true, now: now))),
+        ("deepseek-detail-light", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[4], now: now, palette: Palette(dark: false)))),
+        ("deepseek-detail-dark", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[4], now: now, palette: Palette(dark: true)))),
         ("rail-live", AnyView(RailDesignBoard(snapshot: store.snapshot, demo: false, now: now)))
     ]
     for (name, view) in views {
