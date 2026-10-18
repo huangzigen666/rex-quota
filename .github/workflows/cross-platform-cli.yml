@@ -46,7 +46,7 @@ jobs:
 
   macos-app-checks:
     name: macOS app checks
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
