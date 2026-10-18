@@ -1,6 +1,13 @@
 # 跨平台版本计划：CLI 兼容层 + Windows 托盘
 
-状态：**任务已立项，未开始实现**（2026-10-18）。当前 v0.4.x 只支持 macOS 14+；Windows 无法运行，原因是原生 AppKit/SwiftUI、钥匙串与菜单栏依赖，而不是打包问题。
+状态：**phase 1 第一片已实现，PR 审核/CI 中**（2026-10-18）。当前 v0.4.x App 只支持 macOS 14+；Windows 无法运行，原因是原生 AppKit/SwiftUI、钥匙串与菜单栏依赖，而不是打包问题。
+
+已落地（分支 `feature/cross-platform-cli`，PR #2）：
+- `scripts/quota-cli.mjs` + `quota-cli-lib.mjs` + `quota-portable.mjs`：`quota read/doctor`，JSON 与 App 快照同构；
+- 纯 Node 读取器（无 `/bin/sh`、无 macOS `security`）：Codex app-server、Antigravity `/usage`、DeepSeek API、Claude env/文件凭据；Grok 仍 `UNSUPPORTED`；
+- `scripts/build-cli.sh`：Bun cross-compile 出 macOS arm64/x64、Linux x64、Windows x64 独立可执行文件；
+- CI：ubuntu/macos/windows 矩阵测试 + `windows-latest` 编译并执行 Windows exe；
+- 记录：`docs/STAGE-09-CROSS-PLATFORM-CLI.md`。
 
 ## 目标
 
