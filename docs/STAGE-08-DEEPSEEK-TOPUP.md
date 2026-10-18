@@ -52,7 +52,13 @@ ImageRenderer 不能渲染真实的 behind-window 毛玻璃，也不能渲染 `N
 - `node --test Tests/providers.test.mjs`：7 项通过。
 - `scripts/build-release.sh`：arm64 原生 + Rosetta x86_64 各自通过 11 项原生窗口检查后再打包。
 - 下载 zip 解压后：双架构各跑一遍 11 项检查；写入 quarantine 后 `spctl` 拒绝，移除后正常。
-- 站点 `npm run build` 全量封版检查通过；线上读回、下载 SHA 校验与桌面/手机截图见部署记录。
+- 站点 `npm run build` 全量封版检查通过（设计 token、书库、在线阅读、站点审计等全部 PASS）。
+- 线上读回（2026-10-18，站点 commit `f404979`）：
+  - `https://www.huanghao.ink/tools/` → HTTP 200，标题「工具 · 余量 RexQuota · 黄昊」，canonical 为 `https://www.huanghao.ink/tools/`；
+  - 首页/作品页导航含「工具」，`sitemap.xml` 与 `llms.txt` 含工具页；
+  - 页面同时展示浅色/深色两套主界面、贴边收起/拉出、顶部菜单栏与点击弹层、DeepSeek 充值详情；
+  - 12 张工具图全部返回 `image/webp` 200；390 px / 1440 px 下 `scrollWidth == innerWidth`（无横向溢出）；
+  - 下载 `RexQuota-v0.4.4-macos-universal.zip` → HTTP 200，SHA-256 `e962254c…355640` 与本地一致，zip 完整性通过；解压后 `余量.app` 双架构分别通过 11 项检查，quarantine 下 `spctl` 拒绝、移除后正常。
 
 ## 边界
 
