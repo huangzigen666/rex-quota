@@ -23,6 +23,15 @@
   - `windows-latest` 用 Bun 编译 `quota-windows-x64.exe` 并实际执行 `version` / `doctor` / `read`；
   - `macos-14` 跑现有 Swift App 检查，确保 CLI 改动没有影响 App。
 
+## CI 与 Windows 实机（runner）验证
+
+- GitHub Actions `cross-platform-cli` run `39107123687` 全绿：
+  - `portable (ubuntu-latest)` / `(macos-latest)` / `(windows-latest)`：Node 测试 + `doctor` + `read --all --json` 全部通过；
+  - `windows compiled CLI`：在 `windows-latest` 用 Bun 编译 `quota-windows-x64.exe`，实际执行 `version` → `quota 0.1.0 (win32/x64) · bun 1.3.14`、`doctor --json` → `win32/x64`、`read --all --json` → 5 个 provider：claude `NEEDS_AUTH`、codex/agy/grok `UNSUPPORTED`、deepseek `BLOCKED_INPUT`；
+  - `macOS app checks`（macos-15）：`swift build`、`QuotaCoreChecks`、`QuotaRuntimeChecks` 通过。
+- 预览下载：[cli-v0.1.0-phase1](https://github.com/huangzigen666/rex-quota/releases/tag/cli-v0.1.0-phase1)（Windows x64 exe、macOS arm64、SHA256SUMS）。
+- PR：#2（已 ready for review，未合并）。
+
 ## 本机验证（macOS）
 
 - `node --test Tests/providers.test.mjs Tests/cli.test.mjs`：17 项通过（新增 CLI 参数、Agy 三分组解析、错误与秘密不回显等）。
