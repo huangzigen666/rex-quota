@@ -1,7 +1,9 @@
 # 余量 / RexQuota
 
+v0.4.6 把公开下载包的签名也切到本机稳定身份（Apple Development，仍未做 Apple 公证，首次打开方式不变）：v0.4.5 只修了本机构建的钥匙串持久化，公开用户升级时仍会因 ad-hoc 换 cdhash 而读不到已保存的 DeepSeek 密钥、需要重存一次；现在公开包与本地包共用同一签名，后续升级不会丢密钥。生产下载页已更新并读回验证，见 `docs/STAGE-11-STABLE-SIGNED-PUBLIC-BUILD.md`。
+
 v0.4.5 修复 DeepSeek 余额长时间不刷新：菜单栏 App 由 Finder 启动时不继承终端环境，本机又没有保存过官方 API 密钥，于是每次余额读取都失败、只保留上次有效值（旧版竖条只在小字里标旧，容易被看成「余额不动」）。现在连接设置窗口改由 AppKit 直接创建（桌面竖条可打开），刷新失败时详情里出现「保存 DeepSeek 密钥」入口、竖条底部旧值状态改为琥珀色，并新增 `--import-deepseek-key-from-file` / `--import-deepseek-key-from-env` 本机导入命令（只保存到本机钥匙串，不打印密钥）。根因与验证见 `docs/STAGE-10-DEEPSEEK-KEY-RECOVERY.md`。
-此外，本机构建改为优先使用稳定的代码签名身份（`scripts/signing-identity.sh`：Developer ID → Apple Development → ad-hoc 回退）：DeepSeek 密钥存在登录钥匙串，条目的 partition 绑定团队身份，ad-hoc 每次重建都会换 cdhash，旧密钥在下次构建后就会读不到。公开 zip 仍是原有的 ad-hoc 未公证包，分发说明不变。
+此外，本机构建改为优先使用稳定的代码签名身份（`scripts/signing-identity.sh`：Developer ID → Apple Development → ad-hoc 回退）：DeepSeek 密钥存在登录钥匙串，条目的 partition 绑定团队身份，ad-hoc 每次重建都会换 cdhash，旧密钥在下次构建后就会读不到。公开 zip 在 v0.4.5 时仍是 ad-hoc 未公证包（v0.4.6 起统一为稳定签名身份）。
 
 v0.4.4 在 DeepSeek 详情里增加「去开放平台充值」按钮：直接打开官方 `https://platform.deepseek.com/top_up` 充值页，登录后可用支付宝/微信扫码支付；打开失败会在原位给出可复制的手动地址。同时补齐公开页需要的视觉素材（贴边收起/拉出、顶部菜单栏图标组与弹层）、通用包发布脚本、公证脚本与跨平台版本计划。
 
@@ -39,7 +41,7 @@ node scripts/quota-cli.mjs read --provider deepseek --json
 ## 查看与运行
 
 1. 打开 `artifacts/previews-v3/rail-board.png` 查看双主题与详情（明确使用演示数据），`rail-antigravity-low-detail.png` 与 `rail-antigravity-low-detail-light.png` 查看深浅两套详情（合成数据），`rail-options-light.png` / `rail-options-dark.png` 查看选项弹层，`ring-motion.gif` 查看圆环动效示意。
-2. 打开 `artifacts/余量-v0.4.5.app` 查看毛玻璃竖条（release 脚本会将它更新为通用二进制），也可从菜单栏打开。先退出旧版再打开新版；旧文件保留。旧 `previews-v3` 是 v0.3 示意，不展示本版毛玻璃；原生背景模糊不能用 ImageRenderer 的离屏图片验收。
+2. 打开 `artifacts/余量-v0.4.6.app` 查看毛玻璃竖条（release 脚本会将它更新为通用二进制），也可从菜单栏打开。先退出旧版再打开新版；旧文件保留。旧 `previews-v3` 是 v0.3 示意，不展示本版毛玻璃；原生背景模糊不能用 ImageRenderer 的离屏图片验收。
 3. 点击服务图标查看周期、重置时间与来源。主条宽度保持 88 pt；拖动顶部「余量」标题，左右贴边收起为 14×44 pt 小箭头，点击展开、移开后收起；箭头也可拖离边缘。拖到屏幕顶部变为真正的 macOS 菜单栏图标组，系统管理高度与颜色；向下拖动其中任一图标回到桌面。
 4. 底部 `…` 可切换演示／真实数据、主题、显示、连接设置和退出；主题在系统、浅色、深色间循环。
 5. 启动自动读取，额度正常每 60 秒刷新，DeepSeek 余额每 120 秒；也可手动刷新。采集时间超过两分钟标记过期，失败立即将保留值标旧，重置到期不自动填满。
@@ -48,7 +50,7 @@ node scripts/quota-cli.mjs read --provider deepseek --json
 
 左右停靠时，任一有效额度窗口低于 10% 或人民币余额低于 ¥5 才主动展开，默认约 12 秒后收起，鼠标停留或详情打开时继续展示。同一低值只提醒一次，有效值恢复后再次跌破阈值才重新提醒。恰好 10%／¥5 不触发；演示、旧值、刷新失败、已到重置时间的窗口和非人民币余额不触发。独立模型分组（例如 Gemini 4 Argon 的单独周额度）与主 5h 池同等对待：低于阈值时服务图标出现琥珀圆点，详情把低额度窗口排在最前并以琥珀标出；超过 24 小时的恢复时间显示具体月日。系统「减少透明度」开启时遵循系统设置。顶部图标采用单色菜单栏标识，桌面保留官方彩色原图。
 
-公开发布包使用 ad-hoc 签名、未做 Apple 公证：用户首次打开需右键 App →「打开」，或在终端移除 quarantine 标记。`scripts/build-release.sh` 会用合成数据分别跑 arm64 与 Rosetta x86_64 的 11 项原生窗口检查后再打包。
+公开发布包使用本机稳定代码签名身份（优先 Developer ID，其次 Apple Development；见 `scripts/signing-identity.sh`），未做 Apple 公证：用户首次打开仍需右键 App →「打开」，或在终端移除 quarantine 标记。`scripts/build-release.sh` 会用合成数据分别跑 arm64 与 Rosetta x86_64 的 11 项原生窗口检查后再打包。
 
 DeepSeek 详情里的「去开放平台充值」按钮打开官方 `https://platform.deepseek.com/top_up`（地址取自 DeepSeek 官方 FAQ），浏览器已有平台登录态即可扫码支付；打开失败时原位显示可复制的手动地址。
 
@@ -81,7 +83,7 @@ zsh scripts/build-app.sh
 REXQUOTA_FORCE_ADHOC=1 zsh scripts/build-app.sh   # 强制 ad-hoc（会失去钥匙串条目的跨构建可读性）
 zsh scripts/build-release.sh   # 通用 arm64+x86_64 .app、zip 和 SHA-256
 .build/debug/RexQuota --render-previews
-artifacts/余量-v0.4.5.app/Contents/MacOS/RexQuota --verify-widget --demo --state-directory "$PWD/evidence/widget-check"
+artifacts/余量-v0.4.6.app/Contents/MacOS/RexQuota --verify-widget --demo --state-directory "$PWD/evidence/widget-check"
 ```
 
 本机没有 XCTest，Swift 检查使用无测试框架依赖的独立可执行程序。Node 使用内建测试运行器。检查覆盖真实解析行为和负向输入，不以源码字符串代替行为验证。
@@ -104,7 +106,7 @@ Swift 检查包含十三组：额度领域、三家原生解析、Antigravity �
 
 本地 Git 已初始化，并推送到私有远程 [huangzigen666/rex-quota](https://github.com/huangzigen666/rex-quota)；未安装、未设置自启动或通知。真实快照、日志、构建文件和所有 evidence 子目录排除在 Git 外。
 
-DeepSeek 密钥优先使用本机钥匙串，开发启动时可回退到已有 `DEEPSEEK_API_KEY`。未自动迁移环境里的密钥，也未代用户保存任何认证信息；v0.4.5 起可用 `RexQuota --import-deepseek-key-from-file <env 文件>` 或 `--import-deepseek-key-from-env` 显式导入本机已有密钥，命令走与连接设置相同的钥匙串保存路径，不打印密钥。本机构建优先使用稳定代码签名身份（可用 `REXQUOTA_FORCE_ADHOC=1` 强制回退 ad-hoc，但这样下次重建后需要重新导入密钥）。网络默认使用系统设置，可选 HTTP 代理；不跟随 HTTPS 重定向，避免把认证头带到其他地址。
+DeepSeek 密钥优先使用本机钥匙串，开发启动时可回退到已有 `DEEPSEEK_API_KEY`。未自动迁移环境里的密钥，也未代用户保存任何认证信息；v0.4.5 起可用 `RexQuota --import-deepseek-key-from-file <env 文件>` 或 `--import-deepseek-key-from-env` 显式导入本机已有密钥，命令走与连接设置相同的钥匙串保存路径，不打印密钥。本机与公开发布构建优先使用稳定代码签名身份（可用 `REXQUOTA_FORCE_ADHOC=1` 强制回退 ad-hoc，但这样下次重建后需要重新导入密钥）。网络默认使用系统设置，可选 HTTP 代理；不跟随 HTTPS 重定向，避免把认证头带到其他地址。
 
 ## 官方依据
 

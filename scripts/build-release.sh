@@ -37,9 +37,15 @@ arch -x86_64 "$app/Contents/MacOS/RexQuota" --verify-widget --demo --state-direc
 stage="$task_root/.build-universal/package"
 rm -rf "$stage"; mkdir -p "$stage"
 ditto "$app" "$stage/余量.app"
-# The public zip keeps the documented ad-hoc signing; only the local artifacts
-# bundle keeps the stable identity, so its keychain item survives rebuilds.
-codesign --force --sign - "$stage/余量.app"
+# The public zip shares the local stable identity so saved keychain items
+# survive app updates; only a machine without a stable identity falls back.
+if [[ -n "$identity" ]]; then
+  codesign --force --sign "$identity" "$stage/余量.app"
+  echo "public zip signed with stable identity: $identity"
+else
+  codesign --force --sign - "$stage/余量.app"
+  echo "public zip signed ad-hoc: no stable code-signing identity found"
+fi
 rm -f "$zip"
 ditto -c -k --keepParent "$stage/余量.app" "$zip"
 echo "app: $app"
