@@ -17,7 +17,9 @@ v0.4.5 修好了「DeepSeek 余额不刷新」，并发现第二层问题：Deep
 - `scripts/build-release.sh`：arm64 原生与 Rosetta x86_64 各跑 11 项原生窗口检查通过；`lipo -info` 为 `x86_64 arm64`。
 - `codesign -dvvv`：本地包与 zip 内 `余量.app` 均为 `Apple Development: huanghao9024@outlook.com (FV7A3JD34A)`，`codesign --verify --deep --strict` 通过；`spctl --assess` 仍为 rejected（未公证，首次打开说明不变）。
 - 钥匙串 partition 仍为 `teamid:MS5XU6JBSM`：证书续期但团队不变时，已保存的密钥仍可读取；只有换团队/证书身份时才需要重存一次。
-- 下载页 `npm run check` 封版通过；推送后 Vercel 自动部署，线上读回：`/tools/` 为 v0.4.6、SHA-256 与包一致，`/downloads/RexQuota-v0.4.6-macos-universal.zip` 返回 200 且哈希一致。
+- 公开包：`RexQuota-v0.4.6-macos-universal.zip`，1,047,283 字节（页面 1023 KB），SHA-256 `5919454fa3ec9226fa9518d80402e117ee530142313157415f59f2c2900daf88`。
+- 下载页 `npm run check` 封版通过；推送后 Vercel 自动部署，线上读回：`/tools/` 为 v0.4.6、SHA-256 与包一致，`/downloads/RexQuota-v0.4.6-macos-universal.zip` 返回 200（1,047,283 字节）且哈希一致；下载后 `ditto` 解压、`codesign --verify --deep --strict` 通过。
+- `main` 推送触发的 GitHub Actions（macOS app checks、portable ubuntu/macos/windows、windows compiled CLI）全部通过。
 
 ## 边界
 
