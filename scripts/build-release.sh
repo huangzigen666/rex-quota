@@ -19,7 +19,14 @@ cp "$product" "$app/Contents/MacOS/RexQuota"
 cp packaging/Info.plist "$app/Contents/Info.plist"
 cp Sources/RexQuota/Resources/antigravity-logo.png "$app/Contents/Resources/antigravity-logo.png"
 cp Sources/RexQuota/Resources/grok-bot-icon.png "$app/Contents/Resources/grok-bot-icon.png"
-codesign --force --sign - "$app"
+identity="$(zsh "$task_root/scripts/signing-identity.sh")"
+if [[ -n "$identity" ]]; then
+  codesign --force --sign "$identity" "$app"
+  echo "local app signed with stable identity: $identity"
+else
+  codesign --force --sign - "$app"
+  echo "local app signed ad-hoc: no stable code-signing identity found"
+fi
 lipo -info "$app/Contents/MacOS/RexQuota"
 
 # Both slices must pass the synthetic widget check: arm64 natively, x86_64 via Rosetta.
@@ -30,6 +37,9 @@ arch -x86_64 "$app/Contents/MacOS/RexQuota" --verify-widget --demo --state-direc
 stage="$task_root/.build-universal/package"
 rm -rf "$stage"; mkdir -p "$stage"
 ditto "$app" "$stage/余量.app"
+# The public zip keeps the documented ad-hoc signing; only the local artifacts
+# bundle keeps the stable identity, so its keychain item survives rebuilds.
+codesign --force --sign - "$stage/余量.app"
 rm -f "$zip"
 ditto -c -k --keepParent "$stage/余量.app" "$zip"
 echo "app: $app"

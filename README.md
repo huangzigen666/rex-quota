@@ -1,5 +1,8 @@
 # 余量 / RexQuota
 
+v0.4.5 修复 DeepSeek 余额长时间不刷新：菜单栏 App 由 Finder 启动时不继承终端环境，本机又没有保存过官方 API 密钥，于是每次余额读取都失败、只保留上次有效值（旧版竖条只在小字里标旧，容易被看成「余额不动」）。现在连接设置窗口改由 AppKit 直接创建（桌面竖条可打开），刷新失败时详情里出现「保存 DeepSeek 密钥」入口、竖条底部旧值状态改为琥珀色，并新增 `--import-deepseek-key-from-file` / `--import-deepseek-key-from-env` 本机导入命令（只保存到本机钥匙串，不打印密钥）。根因与验证见 `docs/STAGE-10-DEEPSEEK-KEY-RECOVERY.md`。
+此外，本机构建改为优先使用稳定的代码签名身份（`scripts/signing-identity.sh`：Developer ID → Apple Development → ad-hoc 回退）：DeepSeek 密钥存在登录钥匙串，条目的 partition 绑定团队身份，ad-hoc 每次重建都会换 cdhash，旧密钥在下次构建后就会读不到。公开 zip 仍是原有的 ad-hoc 未公证包，分发说明不变。
+
 v0.4.4 在 DeepSeek 详情里增加「去开放平台充值」按钮：直接打开官方 `https://platform.deepseek.com/top_up` 充值页，登录后可用支付宝/微信扫码支付；打开失败会在原位给出可复制的手动地址。同时补齐公开页需要的视觉素材（贴边收起/拉出、顶部菜单栏图标组与弹层）、通用包发布脚本、公证脚本与跨平台版本计划。
 
 v0.4.3 修复「点开服务详情时灰色小字 + 毛玻璃看不清」的问题：详情弹层不再直接透出任意桌面底色，改为原生毛玻璃上加一层接近暖白／石墨的固定衬底，正文与次要文字对比度按浅色/深色分别校准（次要灰约 8:1 / 9:1，琥珀低额度约 5:1 / 9.5:1）；字号整体上移一档，详情宽度 266→286 pt，主周期与重置拆成两行，独立额度池放进内嵌面板；选项弹层同步换面并放宽。浅色琥珀加深为琥珀棕、深色提亮为暖琥珀，低额度仍然醒目但不再刺眼。
@@ -36,7 +39,7 @@ node scripts/quota-cli.mjs read --provider deepseek --json
 ## 查看与运行
 
 1. 打开 `artifacts/previews-v3/rail-board.png` 查看双主题与详情（明确使用演示数据），`rail-antigravity-low-detail.png` 与 `rail-antigravity-low-detail-light.png` 查看深浅两套详情（合成数据），`rail-options-light.png` / `rail-options-dark.png` 查看选项弹层，`ring-motion.gif` 查看圆环动效示意。
-2. 打开 `artifacts/余量-v0.4.3.app` 查看毛玻璃竖条（release 脚本会将它更新为通用二进制），也可从菜单栏打开。先退出旧版再打开新版；旧文件保留。旧 `previews-v3` 是 v0.3 示意，不展示本版毛玻璃；原生背景模糊不能用 ImageRenderer 的离屏图片验收。
+2. 打开 `artifacts/余量-v0.4.5.app` 查看毛玻璃竖条（release 脚本会将它更新为通用二进制），也可从菜单栏打开。先退出旧版再打开新版；旧文件保留。旧 `previews-v3` 是 v0.3 示意，不展示本版毛玻璃；原生背景模糊不能用 ImageRenderer 的离屏图片验收。
 3. 点击服务图标查看周期、重置时间与来源。主条宽度保持 88 pt；拖动顶部「余量」标题，左右贴边收起为 14×44 pt 小箭头，点击展开、移开后收起；箭头也可拖离边缘。拖到屏幕顶部变为真正的 macOS 菜单栏图标组，系统管理高度与颜色；向下拖动其中任一图标回到桌面。
 4. 底部 `…` 可切换演示／真实数据、主题、显示、连接设置和退出；主题在系统、浅色、深色间循环。
 5. 启动自动读取，额度正常每 60 秒刷新，DeepSeek 余额每 120 秒；也可手动刷新。采集时间超过两分钟标记过期，失败立即将保留值标旧，重置到期不自动填满。
@@ -59,7 +62,7 @@ DeepSeek 详情里的「去开放平台充值」按钮打开官方 `https://plat
 | Codex | 官方 `account/rateLimits/read` 成功 | 当前响应只有周额度，没有 300 分钟窗口 |
 | Antigravity | 原生只读 `/usage` 成功，`num_turns=0`；1.4.1 起响应包含 Gemini Models、Claude and GPT models、Gemini 4 Argon 三个分组 | 按分组展示、组内共享、组间独立；Gemini 4 Argon 是独立周额度；停用桶不作可用额度；独立分组低于阈值会显示琥珀点；未确认信任、未改配置 |
 | Grok Bot | 阶段 01 人工快照曾确认试用用完；本版自动来源未验证 | 本版不冒用旧快照为实时值；未读取聊天或浏览器凭据 |
-| DeepSeek | 原生 `GET /user/balance` 成功 | 余额不是五小时额度；Finder 首次使用需用户保存已有密钥，测试时可读取当前环境 |
+| DeepSeek | 原生 `GET /user/balance` 成功 | 余额不是五小时额度；Finder 启动需要本机钥匙串中已有密钥（连接设置或 `--import-deepseek-key-from-file` 显式导入），缺失时保留旧值并标旧 |
 
 Claude OAuth usage 属于客户端兼容接口，不承诺稳定。Claude / Antigravity 状态栏 relay 可选，缓存目录里的 `claude-relay.json`、`agy-relay.json` 使用 `{observedAt,payload}`，保留来源时间，不自动安装配置。Grok relay 仅接受显式规范化快照，始终标为快照。
 
@@ -75,14 +78,15 @@ node --test Tests/providers.test.mjs
 node scripts/probe.mjs
 .build/debug/QuotaNativeProbe --state-directory "$PWD/evidence/native-v3"
 zsh scripts/build-app.sh
+REXQUOTA_FORCE_ADHOC=1 zsh scripts/build-app.sh   # 强制 ad-hoc（会失去钥匙串条目的跨构建可读性）
 zsh scripts/build-release.sh   # 通用 arm64+x86_64 .app、zip 和 SHA-256
 .build/debug/RexQuota --render-previews
-artifacts/余量-v0.4.3.app/Contents/MacOS/RexQuota --verify-widget --demo --state-directory "$PWD/evidence/widget-check"
+artifacts/余量-v0.4.5.app/Contents/MacOS/RexQuota --verify-widget --demo --state-directory "$PWD/evidence/widget-check"
 ```
 
 本机没有 XCTest，Swift 检查使用无测试框架依赖的独立可执行程序。Node 使用内建测试运行器。检查覆盖真实解析行为和负向输入，不以源码字符串代替行为验证。
 
-Swift 检查包含十二组：额度领域、三家原生解析、Antigravity 三分组（含 Gemini 4 Argon 独立周额度）解析、独立低额度桶、重置时间格式、失败保留/退避/旧 relay、真实子进程分片协议、超时与取消，以及贴边坐标与低额度提醒的边界。新增的显示规则证据见 `docs/STAGE-05-ARGON-QUOTA.md`；v0.4.3 的对比度与字号调整见 `docs/STAGE-06-READABILITY.md`（只改显示，不新增核心检查，全部检查重跑通过）。v0.4 原生窗口检查另覆盖 11 项行为，使用隔离合成额度；见 `docs/STAGE-04-GLASS-DOCKING.md`。原生进程 171 秒运行与多次采集是 v0.3 证据；实际设置窗口与详情点击通过，钥匙串真实保存仍 `NOT_VERIFIED`。ImageRenderer 不支持原生输入控件，其输出不能代替设置窗口截图。
+Swift 检查包含十三组：额度领域、三家原生解析、Antigravity 三分组（含 Gemini 4 Argon 独立周额度）解析、独立低额度桶、重置时间格式、失败保留/退避/旧 relay、真实子进程分片协议、超时与取消、DeepSeek 密钥导入解析与保存 seam，以及贴边坐标与低额度提醒的边界。新增的显示规则证据见 `docs/STAGE-05-ARGON-QUOTA.md`；v0.4.3 的对比度与字号调整见 `docs/STAGE-06-READABILITY.md`（只改显示，不新增核心检查，全部检查重跑通过）。v0.4 原生窗口检查另覆盖 11 项行为，使用隔离合成额度；见 `docs/STAGE-04-GLASS-DOCKING.md`。原生进程 171 秒运行与多次采集是 v0.3 证据；实际设置窗口与详情点击通过；v0.4.5 起连接设置窗口有原生自动检查（`--verify-connections-window`），真实密钥保存与余额刷新已在本机验收，见 `docs/STAGE-10-DEEPSEEK-KEY-RECOVERY.md`。ImageRenderer 不支持原生输入控件，其输出不能代替设置窗口截图。
 
 `probe.mjs` 可以用 `--providers codex,deepseek` 限定来源，`--output evidence/other.json` 指定项目内输出。每家单独报告失败，密钥与原始 stderr 不输出。辅助进程有超时，Codex 仅发送初始化和额度读取 RPC。
 
@@ -100,7 +104,7 @@ Swift 检查包含十二组：额度领域、三家原生解析、Antigravity �
 
 本地 Git 已初始化，并推送到私有远程 [huangzigen666/rex-quota](https://github.com/huangzigen666/rex-quota)；未安装、未设置自启动或通知。真实快照、日志、构建文件和所有 evidence 子目录排除在 Git 外。
 
-DeepSeek 密钥优先使用本机钥匙串，开发启动时可回退到已有 `DEEPSEEK_API_KEY`。未自动迁移环境里的密钥，也未代用户保存任何认证信息。网络默认使用系统设置，可选 HTTP 代理；不跟随 HTTPS 重定向，避免把认证头带到其他地址。
+DeepSeek 密钥优先使用本机钥匙串，开发启动时可回退到已有 `DEEPSEEK_API_KEY`。未自动迁移环境里的密钥，也未代用户保存任何认证信息；v0.4.5 起可用 `RexQuota --import-deepseek-key-from-file <env 文件>` 或 `--import-deepseek-key-from-env` 显式导入本机已有密钥，命令走与连接设置相同的钥匙串保存路径，不打印密钥。本机构建优先使用稳定代码签名身份（可用 `REXQUOTA_FORCE_ADHOC=1` 强制回退 ad-hoc，但这样下次重建后需要重新导入密钥）。网络默认使用系统设置，可选 HTTP 代理；不跟随 HTTPS 重定向，避免把认证头带到其他地址。
 
 ## 官方依据
 

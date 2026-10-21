@@ -353,7 +353,6 @@ struct LivePanel: View {
     @ObservedObject private var controller = PanelController.shared
     var desktop = false
     @Environment(\.colorScheme) private var systemScheme
-    @Environment(\.openWindow) private var openWindow
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { timeline in
             if desktop && controller.collapsed {
@@ -367,7 +366,7 @@ struct LivePanel: View {
                 toggleMode: { store.demo.toggle(); store.message = nil },
                 toggleTheme: { store.theme = (store.theme + 1) % 3 },
                 refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) },
-                connections: { openWindow(id: "connections"); NSApp.activate(ignoringOtherApps: true) })
+                connections: { PanelController.shared.showConnections(store: store) })
                 .onHover { if desktop { controller.hover($0) } }
             }
         }
@@ -382,10 +381,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let store = Self.store {
             PanelController.shared.show(store: store)
-            if ProcessInfo.processInfo.arguments.contains("--verify-widget") {
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--verify-widget") {
                 Task { @MainActor in
                     do { try await PanelController.shared.verifyWidget(); exit(0) }
                     catch { print("Widget verification failed: \(error)"); exit(1) }
+                }
+            } else if arguments.contains("--verify-connections-window") {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    PanelController.shared.showConnections(store: store)
+                    try? await Task.sleep(for: .milliseconds(600))
+                    let visible = NSApp.windows.filter { $0.title == "余量 · 连接设置" && $0.isVisible }
+                    let size = visible.first?.contentView?.fittingSize ?? .zero
+                    let pass = visible.count == 1 && size.width >= 300 && size.height >= 200
+                    for window in visible { window.close() }
+                    print(pass ? "PASS: connection window opens from the desktop rail (\(Int(size.width))x\(Int(size.height)))" : "FAIL: connection window did not open")
+                    exit(pass ? 0 : 1)
                 }
             } else { store.start() }
         }
@@ -479,12 +491,34 @@ func exportPreviews() throws {
     try exportRingMotion(to: destination.appendingPathComponent("ring-motion.gif"), now: now)
 }
 
+private func importDeepSeekKey(arguments: [String]) -> Int32 {
+    do {
+        if let index = arguments.firstIndex(of: "--import-deepseek-key-from-file"), arguments.indices.contains(index + 1) {
+            try Credentials.importDeepSeekKey(fromFile: URL(fileURLWithPath: arguments[index + 1]))
+        } else {
+            try Credentials.importDeepSeekKey(fromEnvironment: ProcessInfo.processInfo.environment)
+        }
+        print("PASS: DeepSeek key saved to the local keychain")
+        return 0
+    } catch Credentials.ImportFailure.fileUnreadable {
+        print("FAIL: key file unreadable"); return 2
+    } catch Credentials.ImportFailure.keyNotFound {
+        print("FAIL: DEEPSEEK_API_KEY missing or invalid in the source"); return 3
+    } catch {
+        print("FAIL: keychain save failed"); return 4
+    }
+}
+
 @main
 struct RexQuotaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var store: QuotaStore
     @ObservedObject private var controller = PanelController.shared
     init() {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--import-deepseek-key-from-env") || arguments.contains("--import-deepseek-key-from-file") {
+            exit(importDeepSeekKey(arguments: arguments))
+        }
         let model = QuotaStore()
         _store = StateObject(wrappedValue: model)
         AppDelegate.store = model
@@ -504,8 +538,5 @@ struct RexQuotaApp: App {
         Window("余量 · 设计预览", id: "design") {
             RailDesignBoard(snapshot: .demo(at: Date()), demo: true, now: Date())
         }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
-        Window("余量 · 连接设置", id: "connections") {
-            ConnectionSettings(store: store)
-        }.windowResizability(.contentSize)
     }
 }

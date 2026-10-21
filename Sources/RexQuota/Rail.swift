@@ -180,6 +180,21 @@ struct RailDetails: View {
                 Text(remainingText(provider, now: now)).font(.system(size: 32, weight: .medium, design: .rounded)).monospacedDigit()
                 Text(provider.balance != nil ? "可用余额" : "剩余额度").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.secondary)
             }
+            if provider.refreshIssue != nil {
+                Button { PanelController.shared.showConnections() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: provider.id == "deepseek" ? "key" : "gearshape")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(provider.id == "deepseek" ? "保存 DeepSeek 密钥" : "打开连接设置")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(palette.accent.opacity(0.10), in: Capsule())
+                    .overlay(Capsule().stroke(palette.accent.opacity(0.32), lineWidth: 1))
+                }.buttonStyle(.plain)
+                    .help("打开连接设置；DeepSeek 余额读取需要本机保存的官方 API 密钥")
+            }
             if let window = provider.primary {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(window.label).font(.system(size: 12, weight: .medium))
@@ -288,6 +303,7 @@ struct RailNode: View {
                 QuotaRing(provider: provider, now: now, palette: palette)
                     .scaleEffect(hovering && !reduceMotion ? 1.035 : 1)
                 Text(remainingText(provider, now: now)).font(.system(size: 12.5, weight: .medium, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(provider.freshness(at: now) == "STALE" ? palette.secondary : palette.ink)
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: remainingText(provider, now: now))
@@ -332,6 +348,7 @@ struct QuotaRail: View {
     var previewSolid = false
     @State private var showOptions = false
     private var palette: Palette { Palette(dark: dark) }
+    private var hasStaleProvider: Bool { snapshot.providers.contains { $0.freshness(at: now) == "STALE" } }
     var body: some View {
         VStack(spacing: 9) {
             HStack(spacing: 4) {
@@ -360,9 +377,11 @@ struct QuotaRail: View {
                     }
                     .onChange(of: showOptions) { _, open in PanelController.shared.holdOpen(open) }
             }.foregroundStyle(palette.secondary).frame(height: 24)
-            Text(demo ? "演示" : snapshot.providers.contains(where: { $0.freshness(at: now) == "STALE" || $0.freshness(at: now) == "RESET_PENDING" }) ? "自动 · 有旧值" : busy ? "同步中" : "自动")
-                .font(.system(size: 7.5, weight: .medium)).foregroundStyle(palette.secondary.opacity(0.85)).frame(height: 9)
-                .help(demo ? "演示模式不读取账户" : "后台自动更新：额度约每 60 秒，余额约每 120 秒；错误时退避重试")
+            Text(demo ? "演示" : hasStaleProvider ? "有旧值 · 刷新失败" : busy ? "同步中" : "自动")
+                .font(.system(size: 7.5, weight: .medium))
+                .foregroundStyle(demo ? palette.secondary.opacity(0.85) : hasStaleProvider ? palette.low : palette.secondary.opacity(0.85))
+                .frame(height: 9)
+                .help(demo ? "演示模式不读取账户" : hasStaleProvider ? "至少一个来源最近一次读取失败；竖条保留上次有效值并以琥珀色标出" : "后台自动更新：额度约每 60 秒，余额约每 120 秒；错误时退避重试")
         }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 88).foregroundStyle(palette.ink)
             .background {
                 if previewSolid {

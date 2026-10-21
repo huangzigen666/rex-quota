@@ -74,6 +74,23 @@ struct RuntimeChecks {
         try expect(concurrent.maximum == 1 && !concurrent.allowedUI, "concurrent reads must not race the process-wide interaction flag")
         _ = SecKeychainGetUserInteractionAllowed(&restored)
         try expect(restored.boolValue, "restore policy after concurrent failures")
+        // DeepSeek key import: dotenv/raw parsing and the save seam stay local and testable.
+        try expect(Credentials.parseDeepSeekKey("DEEPSEEK_API_KEY=sk-synthetic-dotenv\nOTHER=x\n") == "sk-synthetic-dotenv", "dotenv key import")
+        try expect(Credentials.parseDeepSeekKey("export DEEPSEEK_API_KEY=\"sk-synthetic-quoted\"\n") == "sk-synthetic-quoted", "export prefix and quotes are stripped")
+        try expect(Credentials.parseDeepSeekKey("sk-synthetic-raw-key\n") == "sk-synthetic-raw-key", "bare key file import")
+        try expect(Credentials.parseDeepSeekKey("OTHER=1\n") == nil, "missing key is rejected")
+        try expect(Credentials.parseDeepSeekKey("DEEPSEEK_API_KEY=bad key") == nil, "whitespace key is rejected")
+        try expect(Credentials.parseDeepSeekKey("DEEPSEEK_API_KEY=short") == nil, "short key is rejected")
+        var importedKey: String?
+        let fixtureKey = "sk-synthetic-import-12345"
+        try Credentials.importDeepSeekKey(fromContents: "DEEPSEEK_API_KEY=\(fixtureKey)\n", save: { importedKey = $0; return true })
+        try expect(importedKey == fixtureKey, "import passes the exact key to the keychain seam")
+        var saveFailure = false
+        do {
+            try Credentials.importDeepSeekKey(fromContents: "DEEPSEEK_API_KEY=\(fixtureKey)\n", save: { _ in false })
+        } catch Credentials.ImportFailure.saveFailed { saveFailure = true }
+        try expect(saveFailure, "keychain save failure surfaces")
+        print("PASS: synthetic DeepSeek key import parsing and save seam")
         print("PASS: silent legacy/modern reads, readable data, denial, restoration and 12 concurrent reads")
     }
 }

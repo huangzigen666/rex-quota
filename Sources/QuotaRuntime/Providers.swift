@@ -46,6 +46,61 @@ public enum Credentials {
         }
         return status == errSecSuccess
     }
+
+    // A Finder-launched menu-bar app has no shell environment, so the keychain is
+    // the only durable key source. The helpers below let the connection window or a
+    // repair command seed that entry from an existing local source, without ever
+    // printing the key.
+    public enum ImportFailure: Error, Equatable { case fileUnreadable, keyNotFound, saveFailed }
+
+    public static func validDeepSeekKey(_ raw: String) -> String? {
+        let key = raw.trimmingCharacters(in: .whitespaces)
+        guard (10...4096).contains(key.count), !key.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        return key
+    }
+
+    /// Parse `DEEPSEEK_API_KEY=...` from a dotenv-style file (optional `export`,
+    /// optional surrounding quotes) or a bare `sk-...` file. Returns nil instead of
+    /// guessing when the source does not clearly contain a key.
+    public static func parseDeepSeekKey(_ contents: String) -> String? {
+        let normalized = contents.replacingOccurrences(of: "\r\n", with: "\n")
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            var line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("export ") { line.removeFirst("export ".count) }
+            guard let separator = line.firstIndex(of: "=") else { continue }
+            guard line[..<separator].trimmingCharacters(in: .whitespaces) == "DEEPSEEK_API_KEY" else { continue }
+            var value = String(line[line.index(after: separator)...]).trimmingCharacters(in: .whitespaces)
+            if value.count >= 2,
+                (value.hasPrefix("\"") && value.hasSuffix("\"")) || (value.hasPrefix("'") && value.hasSuffix("'")) {
+                value = String(value.dropFirst().dropLast())
+            }
+            return validDeepSeekKey(value)
+        }
+        let bare = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard bare.hasPrefix("sk-") else { return nil }
+        return validDeepSeekKey(bare)
+    }
+
+    public static func importDeepSeekKey(fromContents contents: String,
+                                         save: (String) -> Bool = { Credentials.saveDeepSeek($0) }) throws {
+        guard let key = parseDeepSeekKey(contents) else { throw ImportFailure.keyNotFound }
+        guard save(key) else { throw ImportFailure.saveFailed }
+    }
+
+    public static func importDeepSeekKey(fromFile url: URL,
+                                         save: (String) -> Bool = { Credentials.saveDeepSeek($0) }) throws {
+        // An env file is tiny; refuse anything that looks like a mis-pointed path.
+        guard let data = try? Data(contentsOf: url), data.count <= 64 * 1024,
+            let contents = String(data: data, encoding: .utf8) else { throw ImportFailure.fileUnreadable }
+        try importDeepSeekKey(fromContents: contents, save: save)
+    }
+
+    public static func importDeepSeekKey(fromEnvironment environment: [String: String] = ProcessInfo.processInfo.environment,
+                                         save: (String) -> Bool = { Credentials.saveDeepSeek($0) }) throws {
+        guard let raw = environment["DEEPSEEK_API_KEY"] else { throw ImportFailure.keyNotFound }
+        guard let key = validDeepSeekKey(raw) else { throw ImportFailure.keyNotFound }
+        guard save(key) else { throw ImportFailure.saveFailed }
+    }
 }
 
 private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
