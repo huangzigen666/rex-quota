@@ -36,3 +36,13 @@
 ## REX-PRODUCER-001 支撑关系
 
 P1 的作者立场保持不变；P2/P4 由工具支持制作过程中的 AI 额度掌握，本次减少应用识别成本；P3 本次非书籍或课程结构变更，未新增学习效果主张；P5 的具体输入是 Rex 选择 04、04B、通过 04B2，并授权工程接入。图标审美验收与功能／学习效果分别记录。
+
+## 线上回验
+
+- 应用发布提交与 `v0.4.7` 标签：`6266b90e4e42cd3803c82be4c39e73f84c7ce621`。GitHub Release 为正式发布，三个附件的服务端 SHA-256 与本地产物一致：[发布记录](https://github.com/huangzigen666/rex-quota/releases/tag/v0.4.7)。
+- 网站提交：`c82cf626c75ceccce5064245bd3d50e9dc2971db`；GitHub Vercel 状态为 success；部署 ID `dpl_HgdiKJpTDjztUc1xTceE61npEPGx` 为 production / READY，正式域名 aliases 包含 `www.huanghao.ink`。
+- 正式域名 `/tools/` 返回 v0.4.7、正确图标 URL、2.80 MB 和完整 SHA-256；公开安装包与图标下载后分别逐字节匹配本地产物。解压线上安装包，核对版本、build、`CFBundleIconFile`、实际 `.icns` 字节与严格签名均通过。沙箱中的签名检查因信任链访问限制报 `CSSMERR_TP_NOT_TRUSTED`，正常权限下同文件严格检查退出 0。
+- GitHub Actions [run 39609059322](https://github.com/huangzigen666/rex-quota/actions/runs/39609059322)：macOS app checks、portable Ubuntu、portable Windows、Windows compiled CLI 均通过。portable macos-latest 初次未获得托管运行器而取消，注释为 `The job was not acquired by Runner of type hosted even after multiple attempts` 及 macOS arm64 容量不足。仅重跑未通过作业，目前排队；本机对应的 `node --test Tests/providers.test.mjs Tests/cli.test.mjs` 17/17 通过，不据此把远端排队项记为通过。
+- 浏览器已完成本地构建的桌面与手机目视检查；正式域名浏览器连接超时，未声称生产页面完成截图验收。线上页面与资产结果来自实际 HTTP 下载、哈希与包检查。
+
+交付状态：版本和下载页 `DEPLOYED_VERIFIED`（HTTP、产物及部署身份）；远端 portable macOS CI 仍待运行器，线上浏览器截图 `NOT_VERIFIED`。未替换用户正在运行的本地旧版。
