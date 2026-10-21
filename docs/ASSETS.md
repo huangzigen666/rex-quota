@@ -1,5 +1,16 @@
 # 标识来源
 
+## 余量应用图标（v0.4.7）
+
+Rex 于 2026-10-21 明确通过 04B2 暖橙圆表盘设计，并授权制作图标集和发布。该设计使用内置 image_gen 生成并逐轮修订；原始获批图留存在 `packaging/icon-reference-04B2.png`。使用同工具提取透明背景，再由系统 `sips` 缩放为 `packaging/AppIcon.png`（1024×1024 RGBA）；没有以品牌素材冒充原创来源，也不声称抠图逐像素不变。
+
+`scripts/build-icons.sh` 生成 16、32、128、256、512 pt 各 1× / 2×，共十个 PNG（最大 1024 px），并经 `iconutil` 打包为 `artifacts/icons/AppIcon.icns`。两个构建脚本均在签名前复制该资源；`CFBundleIconFile = AppIcon.icns`。这是应用级图标，不替代各服务的菜单栏标识。
+
+获批原图 SHA-256：`49659b253b463152aae14a8f6798a9a749e3747ecf93857c363f9df1a1d6a5f8`。
+发布母图 SHA-256：`e3ddd08cf14899a2e3775a39d26dd530ce8fe1bf8c855717c06535eb83e25fc8`。
+
+## Antigravity
+
 `Sources/RexQuota/Resources/antigravity-logo.png` 为 Google 官方 Antigravity Press Assets 的 Icon - Full Color 原始 PNG。
 
 - 官方资产页：https://antigravity.google/press

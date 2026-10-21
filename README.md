@@ -1,5 +1,7 @@
 # 余量 / RexQuota
 
+v0.4.7 加入 Rex 确认的 04B2 暖橙圆表盘应用图标：提供 16–1024 像素完整 macOS 图标集，`CFBundleIconFile` 与本地／通用构建脚本统一接入 `AppIcon.icns`。额度读取与菜单栏服务标识保持原行为；公开包沿用稳定签名，仍未做 Apple 公证。图标来源与验证见 `docs/STAGE-12-APP-ICON.md`。
+
 v0.4.6 把公开下载包的签名也切到本机稳定身份（Apple Development，仍未做 Apple 公证，首次打开方式不变）：v0.4.5 只修了本机构建的钥匙串持久化，公开用户升级时仍会因 ad-hoc 换 cdhash 而读不到已保存的 DeepSeek 密钥、需要重存一次；现在公开包与本地包共用同一签名，后续升级不会丢密钥。生产下载页已更新并读回验证，见 `docs/STAGE-11-STABLE-SIGNED-PUBLIC-BUILD.md`。
 
 v0.4.5 修复 DeepSeek 余额长时间不刷新：菜单栏 App 由 Finder 启动时不继承终端环境，本机又没有保存过官方 API 密钥，于是每次余额读取都失败、只保留上次有效值（旧版竖条只在小字里标旧，容易被看成「余额不动」）。现在连接设置窗口改由 AppKit 直接创建（桌面竖条可打开），刷新失败时详情里出现「保存 DeepSeek 密钥」入口、竖条底部旧值状态改为琥珀色，并新增 `--import-deepseek-key-from-file` / `--import-deepseek-key-from-env` 本机导入命令（只保存到本机钥匙串，不打印密钥）。根因与验证见 `docs/STAGE-10-DEEPSEEK-KEY-RECOVERY.md`。
@@ -41,7 +43,7 @@ node scripts/quota-cli.mjs read --provider deepseek --json
 ## 查看与运行
 
 1. 打开 `artifacts/previews-v3/rail-board.png` 查看双主题与详情（明确使用演示数据），`rail-antigravity-low-detail.png` 与 `rail-antigravity-low-detail-light.png` 查看深浅两套详情（合成数据），`rail-options-light.png` / `rail-options-dark.png` 查看选项弹层，`ring-motion.gif` 查看圆环动效示意。
-2. 打开 `artifacts/余量-v0.4.6.app` 查看毛玻璃竖条（release 脚本会将它更新为通用二进制），也可从菜单栏打开。先退出旧版再打开新版；旧文件保留。旧 `previews-v3` 是 v0.3 示意，不展示本版毛玻璃；原生背景模糊不能用 ImageRenderer 的离屏图片验收。
+2. 打开 `artifacts/余量-v0.4.7.app` 查看毛玻璃竖条（release 脚本会将它更新为通用二进制），也可从菜单栏打开。先退出旧版再打开新版；旧文件保留。旧 `previews-v3` 是 v0.3 示意，不展示本版毛玻璃；原生背景模糊不能用 ImageRenderer 的离屏图片验收。
 3. 点击服务图标查看周期、重置时间与来源。主条宽度保持 88 pt；拖动顶部「余量」标题，左右贴边收起为 14×44 pt 小箭头，点击展开、移开后收起；箭头也可拖离边缘。拖到屏幕顶部变为真正的 macOS 菜单栏图标组，系统管理高度与颜色；向下拖动其中任一图标回到桌面。
 4. 底部 `…` 可切换演示／真实数据、主题、显示、连接设置和退出；主题在系统、浅色、深色间循环。
 5. 启动自动读取，额度正常每 60 秒刷新，DeepSeek 余额每 120 秒；也可手动刷新。采集时间超过两分钟标记过期，失败立即将保留值标旧，重置到期不自动填满。
@@ -83,7 +85,7 @@ zsh scripts/build-app.sh
 REXQUOTA_FORCE_ADHOC=1 zsh scripts/build-app.sh   # 强制 ad-hoc（会失去钥匙串条目的跨构建可读性）
 zsh scripts/build-release.sh   # 通用 arm64+x86_64 .app、zip 和 SHA-256
 .build/debug/RexQuota --render-previews
-artifacts/余量-v0.4.6.app/Contents/MacOS/RexQuota --verify-widget --demo --state-directory "$PWD/evidence/widget-check"
+artifacts/余量-v0.4.7.app/Contents/MacOS/RexQuota --verify-widget --demo --state-directory "$PWD/evidence/widget-check"
 ```
 
 本机没有 XCTest，Swift 检查使用无测试框架依赖的独立可执行程序。Node 使用内建测试运行器。检查覆盖真实解析行为和负向输入，不以源码字符串代替行为验证。

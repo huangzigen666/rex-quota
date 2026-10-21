@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Public-release build: universal (arm64 + x86_64) app bundle and zip.
-# Ad-hoc signed only: not notarized, Gatekeeper needs the right-click-open step.
+# Stable identity when available; not notarized, first-open steps still apply.
 set -eu
 task_root="${0:A:h:h}"
 cd "$task_root"
@@ -17,6 +17,8 @@ product="$scratch/out/Products/Release/RexQuota"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$product" "$app/Contents/MacOS/RexQuota"
 cp packaging/Info.plist "$app/Contents/Info.plist"
+zsh "$task_root/scripts/build-icons.sh"
+cp "$task_root/artifacts/icons/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 cp Sources/RexQuota/Resources/antigravity-logo.png "$app/Contents/Resources/antigravity-logo.png"
 cp Sources/RexQuota/Resources/grok-bot-icon.png "$app/Contents/Resources/grok-bot-icon.png"
 identity="$(zsh "$task_root/scripts/signing-identity.sh")"
