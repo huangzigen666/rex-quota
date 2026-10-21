@@ -1,0 +1,145 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+
+const root = resolve(import.meta.dirname, '..');
+const installer = join(root, 'scripts/install.sh');
+const archive = process.env.REXQUOTA_TEST_ARCHIVE || join(root, 'artifacts/RexQuota-v0.4.7-macos-universal.zip');
+const realPackage = { skip: process.platform !== 'darwin' || !existsSync(archive) ? 'Requires macOS and the verified v0.4.7 release ZIP' : false };
+const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+function fixture(t, mode = 'valid') {
+  const dir = mkdtempSync(join(tmpdir(), 'rexquota-installer-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const mock = (name, content) => writeFileSync(join(bin, name), `#!/bin/bash\n${content}\n`, { mode: 0o755 });
+  mock('pgrep', 'exit 1');
+  if (mode !== 'network') mock('curl', mode === 'download-failure' ? 'exit 22' : `while [[ $# -gt 0 ]]; do
+  if [[ "$1" == --output ]]; then out="$2"; shift 2; else shift; fi
+done
+${mode === 'bad-hash' ? 'printf corrupted > "$out"' : '/bin/cp "$REXQUOTA_TEST_ARCHIVE" "$out"'}`);
+  const env = { ...process.env, HOME: dir, TMPDIR: dir, PATH: `${bin}:${process.env.PATH}`, REXQUOTA_TEST_ARCHIVE: archive };
+  const destination = join(dir, 'Applications', '余量.app');
+  const run = (...args) => spawnSync('/bin/bash', [installer, ...args], { env, encoding: 'utf8', timeout: 30000 });
+  const previous = (id = 'local.rex.quota.preview') => {
+    mkdirSync(join(destination, 'Contents'), { recursive: true });
+    writeFileSync(join(destination, 'Contents/Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string></dict></plist>`);
+    writeFileSync(join(destination, 'old-version-marker'), 'preserve me');
+  };
+  const noTemporaryFiles = () => {
+    assert.equal(readdirSync(dir).some(name => name.startsWith('rexquota-download.')), false);
+    if (existsSync(join(dir, 'Applications'))) {
+      assert.equal(readdirSync(join(dir, 'Applications')).some(name => name.startsWith('.rexquota-install')), false);
+    }
+  };
+  return { dir, env, destination, mock, run, previous, noTemporaryFiles };
+}
+
+test('help and version do not create an installation', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run('--version').stdout.trim(), '0.4.7');
+  assert.match(f.run('--help').stdout, /默认：~\/Applications\/余量.app/);
+  assert.equal(existsSync(f.destination), false);
+});
+
+test('unsupported OS stops before downloading', (t) => {
+  const f = fixture(t);
+  f.mock('uname', 'printf "Linux\\n"');
+  const result = f.run();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /仅支持 macOS/);
+  assert.equal(existsSync(f.destination), false);
+});
+
+test('running app is not replaced', { skip: process.platform !== 'darwin' }, (t) => {
+  const f = fixture(t);
+  f.previous();
+  f.mock('pgrep', 'exit 0');
+  assert.match(f.run().stderr, /仍在运行/);
+  assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+});
+
+test('a symbolic-link destination is not followed', { skip: process.platform !== 'darwin' }, (t) => {
+  const f = fixture(t);
+  mkdirSync(join(f.dir, 'Applications'));
+  symlinkSync(join(f.dir, 'unrelated'), f.destination);
+  assert.match(f.run().stderr, /软链接/);
+  assert.equal(existsSync(join(f.dir, 'unrelated')), false);
+});
+
+test('an unrelated app is not overwritten', { skip: process.platform !== 'darwin' }, (t) => {
+  const f = fixture(t);
+  f.previous('other.vendor.app');
+  assert.match(f.run().stderr, /属于其他应用/);
+  assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+});
+
+for (const mode of ['download-failure', 'bad-hash']) {
+  test(`${mode} preserves the existing app and cleans temporary files`, { skip: process.platform !== 'darwin' }, (t) => {
+    const f = fixture(t, mode);
+    f.previous();
+    const result = f.run();
+    assert.notEqual(result.status, 0);
+    if (mode === 'bad-hash') assert.match(result.stderr, /SHA-256 不匹配/);
+    assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+    f.noTemporaryFiles();
+  });
+}
+
+test('invalid signature preserves the existing app', realPackage, (t) => {
+  const f = fixture(t);
+  f.previous();
+  f.mock('codesign', 'exit 1');
+  assert.match(f.run().stderr, /签名校验未通过/);
+  assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+  f.noTemporaryFiles();
+});
+
+test('fresh install verifies and copies the real signed release', realPackage, (t) => {
+  const f = fixture(t);
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /已安装余量 v0.4.7/);
+  assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
+  assert.equal(spawnSync('codesign', ['--verify', '--deep', '--strict', f.destination]).status, 0);
+  f.noTemporaryFiles();
+});
+
+test('upgrade replaces only the app and retains external preferences', realPackage, (t) => {
+  const f = fixture(t);
+  f.previous();
+  mkdirSync(join(f.dir, 'Library/Application Support/RexQuota'), { recursive: true });
+  const cache = join(f.dir, 'Library/Application Support/RexQuota/sentinel');
+  writeFileSync(cache, 'untouched');
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(f.destination, 'old-version-marker')), false);
+  assert.equal(readFileSync(cache, 'utf8'), 'untouched');
+  f.noTemporaryFiles();
+});
+
+test('failed replacement restores the old app', realPackage, (t) => {
+  const f = fixture(t);
+  f.previous();
+  f.mock('mv', 'case "$1" in */.rexquota-install.*/余量.app) exit 73 ;; esac\nexec /bin/mv "$@"');
+  const result = f.run();
+  assert.equal(result.status, 73, result.stderr);
+  assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+  f.noTemporaryFiles();
+});
+
+test('real HTTPS download installs the public signed release in isolation', {
+  skip: process.platform !== 'darwin' || process.env.REXQUOTA_TEST_NETWORK !== '1'
+    ? 'Opt in with REXQUOTA_TEST_NETWORK=1 on macOS' : false,
+}, (t) => {
+  const f = fixture(t, 'network');
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
+  f.noTemporaryFiles();
+});

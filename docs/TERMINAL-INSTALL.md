@@ -1,0 +1,48 @@
+# 余量终端安装
+
+当前安装器针对 macOS 14+ 的余量 App，兼容 Apple Silicon 和 Intel；不安装实验性的额度查询 CLI。
+
+## 单条命令
+
+```bash
+curl -fsSL https://www.huanghao.ink/install-rexquota.sh | bash
+```
+
+默认写入 `~/Applications/余量.app`，无需 sudo。安装后：
+
+```bash
+open "$HOME/Applications/余量.app"
+```
+
+此 URL 是正式安装入口。也可在源码仓库中审阅和运行：
+
+```bash
+bash scripts/install.sh --help
+bash scripts/install.sh
+```
+
+可用 `--dir /绝对路径` 指定有写入权限的安装目录。用户已在 `/Applications` 安装时，可下载脚本后运行 `bash install-rexquota.sh --dir /Applications`；先退出余量。
+
+## 行为
+
+- 版本固定为 v0.4.7，使用正式域名下载通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
+- 默认不需要管理员权限、不自动打开应用、不改登录项；应用仍未做 Apple 公证，不自动移除 quarantine 或修改系统安全设置。
+- 拒绝覆盖软链接或其他应用，运行中的 RexQuota 需先退出；同目录安装使用锁避免并发替换。
+- 将新 App 暂存到目标目录所在文件系统，已有 App 在替换失败时恢复；用户缓存、偏好和钥匙串不在安装器写入范围。
+
+## 验证与发布
+
+```bash
+bash -n scripts/install.sh
+node --test Tests/installer.test.mjs
+```
+
+真实包测试需要 macOS 和本地 `artifacts/RexQuota-v0.4.7-macos-universal.zip`，可通过 `REXQUOTA_TEST_ARCHIVE` 指向同一已验证发布包。测试仅安装到随机临时目录。测试中的网络故障、坏哈希、签名失败和最终 rename 失败用于检验旧版保留与回滚，实际下载和生产执行另行记录。
+
+安装器真源为 `rex-quota/scripts/install.sh`，发布时逐字节复制到网站的 `public/install-rexquota.sh`。以后发新版本必须同步安装器中的版本与 SHA-256，并核对下载页、实际发布包和脚本 pin 一致。未发布前不将上述公网命令标为已可用。
+
+### 本轮结果（2026-10-21）
+
+`REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs`：12/12 通过，含真实 HTTPS 下载及隔离安装；签名检查在可访问系统信任链的正常权限环境执行。失败注入覆盖网络、哈希、签名与最终替换；真实 App 和缓存未被测试修改。安装成功分支曾暴露 EXIT trap 在 main 返回后读取已失效局部变量的问题，已用 main 内显式成功退出修复，并由首次安装和升级测试验证。
+
+安装目标是测试临时目录；测试对“正在运行的 App”的探测做隔离替身，未退出或替换用户真实运行的余量。用户随后明确授权“现在发布到现有下载页”；线上脚本、页面和隔离执行的回验结果另记于下方。
