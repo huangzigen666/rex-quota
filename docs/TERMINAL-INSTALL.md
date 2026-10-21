@@ -46,3 +46,12 @@ node --test Tests/installer.test.mjs
 `REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs`：12/12 通过，含真实 HTTPS 下载及隔离安装；签名检查在可访问系统信任链的正常权限环境执行。失败注入覆盖网络、哈希、签名与最终替换；真实 App 和缓存未被测试修改。安装成功分支曾暴露 EXIT trap 在 main 返回后读取已失效局部变量的问题，已用 main 内显式成功退出修复，并由首次安装和升级测试验证。
 
 安装目标是测试临时目录；测试对“正在运行的 App”的探测做隔离替身，未退出或替换用户真实运行的余量。用户随后明确授权“现在发布到现有下载页”；线上脚本、页面和隔离执行的回验结果另记于下方。
+
+### 公网发布回验
+
+- 源码提交 `8ff674bfe9fe8463ba45487a08af2ac2ae0d3e91`；网站提交 `980b4d7f1225d357d009403fd3b403323b77a083`。原自动部署没有生成任务，使用 Vercel 已有项目 `prj_Inbk9wy7hA95Lgadpx7XUOg1f6QM` 的已有部署发起 `withLatestCommit` 重建，未改项目设置或创建新项目。
+- 新部署 `dpl_S6fKv8Ua66PzxYGoUVVSryhcMCTo` 为 production / READY，Git SHA 与上述网站提交一致，aliases 含 `www.huanghao.ink`。正式 `/tools/` 已包含可见的一行安装命令和默认安装路径。
+- 正式 `/install-rexquota.sh` 下载后与源脚本逐字节相同，SHA-256：`bffa745dc4f437ee6d256b05c50b0e8d8eda32e017a24a0e1cbb2f3f2e8cc5eb`。
+- 2026-10-21T14:59:52Z 实际执行完整公网 `curl … | bash`，HOME 与运行进程探测隔离到临时测试环境；真实网络下载、SHA、签名、版本、图标及临时文件清理检查通过，退出码 0，安装版本 0.4.7。收据为本地 `evidence/terminal-install-release/receipt.json`。未启动 App，未替换用户实际安装。
+
+状态：`DEPLOYED_VERIFIED`（部署身份、HTTP 正文、脚本字节和公网隔离安装）。页面新增区块未另做生产截图验收，不据此声称视觉已验收。
