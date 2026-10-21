@@ -4,8 +4,8 @@
 set -euo pipefail
 
 main() {
-  local version="0.4.7"
-  local sha256="d4142ae93e4bcf5e82521693fd929a2d3ee59a77f45ae88b6a04ed0354776bf4"
+  local version="0.4.8"
+  local sha256="0a06a868557cd3a0a3aa4e9bebe7b50fac475e0db851bed5a2e43462b18d546c"
   local url="https://www.huanghao.ink/downloads/RexQuota-v${version}-macos-universal.zip"
   local bundle_id="local.rex.quota.preview"
   local install_dir="${HOME}/Applications"

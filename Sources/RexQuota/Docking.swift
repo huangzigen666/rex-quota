@@ -262,13 +262,26 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
         scheduleCollapse(after: 12)
     }
 
-    @objc private func screensChanged() {
+    func validateScreenState() {
         guard let window else { return }
         if !NSScreen.screens.contains(where: { $0 === screen }) { screen = NSScreen.main }
-        if dock == .left || dock == .right { positionSide() }
-        else if dock == .floating, let visible = screen?.visibleFrame, !visible.intersects(window.frame) {
-            setFrame(NSRect(x: visible.maxX - railSize.width - 22, y: visible.midY - railSize.height / 2, width: railSize.width, height: railSize.height))
+        switch dock {
+        case .left, .right:
+            positionSide()
+        case .floating:
+            if let visible = screen?.visibleFrame, !visible.intersects(window.frame) {
+                setFrame(NSRect(x: visible.maxX - railSize.width - 22, y: visible.midY - railSize.height / 2, width: railSize.width, height: railSize.height))
+            }
+        case .top:
+            if statusItem == nil || statusItem?.button == nil || statusItem?.button?.window == nil {
+                removeMenuStrip()
+                installMenuStrip()
+            }
         }
+    }
+
+    @objc private func screensChanged() {
+        validateScreenState()
     }
 
     private func installMenuStrip() {
@@ -278,6 +291,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
         guard let parent = item.button else { return }
         parent.setAccessibilityLabel("余量 · 横向菜单栏")
         let strip = NSView(frame: NSRect(x: 0, y: 0, width: 168, height: height))
+        strip.autoresizingMask = [.width, .height]
         let ids = QuotaSnapshot.disconnected.providers.map(\.id) + ["options"]
         for (index, id) in ids.enumerated() {
             let button = PullButton(frame: NSRect(x: CGFloat(index) * 28, y: 0, width: 28, height: height))
@@ -293,11 +307,15 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
             button.pulled = { [weak self] event in self?.pullToDesktop(with: event) }
             strip.addSubview(button)
         }
+        parent.subviews.forEach { $0.removeFromSuperview() }
         parent.addSubview(strip); statusItem = item
     }
 
     private func removeMenuStrip() {
-        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
+        if let statusItem {
+            statusItem.button?.subviews.forEach { $0.removeFromSuperview() }
+            NSStatusBar.system.removeStatusItem(statusItem)
+        }
         statusItem = nil
     }
 

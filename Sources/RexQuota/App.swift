@@ -376,8 +376,16 @@ struct LivePanel: View {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var store: QuotaStore?
+    static var userRequestedTermination = false
+    private var systemPowerOff = false
     private var observers: [NSObjectProtocol] = []
     private var shuttingDown = false
+
+    static func requestUserTermination() {
+        userRequestedTermination = true
+        NSApp.terminate(nil)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let store = Self.store {
             PanelController.shared.show(store: store)
@@ -403,11 +411,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in Task { @MainActor in Self.store?.suspend() } })
-        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in Task { @MainActor in Self.store?.resume() } })
+        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                Self.store?.resume()
+                PanelController.shared.validateScreenState()
+            }
+        })
+        observers.append(center.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.systemPowerOff = true }
+        })
     }
     func applicationWillTerminate(_ notification: Notification) { Self.store?.stop() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if shuttingDown { return .terminateLater }
+        guard Self.userRequestedTermination || systemPowerOff else {
+            fputs("Warning: Spurious application termination request intercepted and cancelled.\n", stderr)
+            PanelController.shared.validateScreenState()
+            return .terminateCancel
+        }
         shuttingDown = true
         Task { @MainActor in await Self.store?.shutdown(); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater

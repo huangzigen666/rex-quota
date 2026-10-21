@@ -411,7 +411,7 @@ struct RailOptions: View {
             option("连接设置", icon: "link", action: connections)
             Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 5)
             option("隐藏竖条", icon: "eye.slash", action: { PanelController.shared.hide() })
-            option("退出余量", icon: "power", action: { NSApp.terminate(nil) })
+            option("退出余量", icon: "power", action: { AppDelegate.requestUserTermination() })
         }.padding(13).frame(width: 216).foregroundStyle(palette.ink)
             .background {
                 ZStack {
