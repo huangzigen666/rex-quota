@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
 const root = resolve(import.meta.dirname, '..');
 const installer = join(root, 'scripts/install.sh');
-const archive = process.env.REXQUOTA_TEST_ARCHIVE || join(root, 'artifacts/AI-Quota-Monitor-v0.4.9-macos-universal.zip');
-const realPackage = { skip: process.platform !== 'darwin' || !existsSync(archive) ? 'Requires macOS and the verified v0.4.9 release ZIP' : false };
+const archive = process.env.REXQUOTA_TEST_ARCHIVE || join(root, 'artifacts/AI-Quota-Monitor-v0.5.0-macos-universal.zip');
+const realPackage = { skip: process.platform !== 'darwin' || !existsSync(archive) ? 'Requires macOS and the verified v0.5.0 release ZIP' : false };
 const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 function fixture(t, mode = 'valid') {
@@ -45,7 +45,7 @@ ${mode === 'bad-hash' ? 'printf corrupted > "$out"' : '/bin/cp "$REXQUOTA_TEST_A
 
 test('help and version do not create an installation', (t) => {
   const f = fixture(t);
-  assert.equal(f.run('--version').stdout.trim(), '0.4.9');
+  assert.equal(f.run('--version').stdout.trim(), '0.5.0');
   assert.match(f.run('--help').stdout, /默认：~\/Applications\/余量 AI Quota Monitor.app/);
   assert.equal(existsSync(f.destination), false);
 });
@@ -107,7 +107,7 @@ test('fresh install verifies and copies the real signed release', realPackage, (
   const f = fixture(t);
   const result = f.run();
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /已安装余量 AI Quota Monitor v0.4.9/);
+  assert.match(result.stdout, /已安装余量 AI Quota Monitor v0.5.0/);
   assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
   assert.equal(spawnSync('codesign', ['--verify', '--deep', '--strict', f.destination]).status, 0);
   f.noTemporaryFiles();
@@ -133,6 +133,46 @@ test('failed replacement restores the old app', realPackage, (t) => {
   const result = f.run();
   assert.equal(result.status, 73, result.stderr);
   assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+  f.noTemporaryFiles();
+});
+
+test('archive mode installs a local verified package without network', realPackage, (t) => {
+  const f = fixture(t);
+  const result = f.run('--archive', archive, '--sha256', digest(archive), '--expected-version', '0.5.0');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
+  f.noTemporaryFiles();
+});
+
+test('archive mode rejects a wrong expected version before installing', realPackage, (t) => {
+  const f = fixture(t);
+  const result = f.run('--archive', archive, '--sha256', digest(archive), '--expected-version', '9.9.9');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /应用版本不匹配/);
+  assert.equal(existsSync(f.destination), false);
+  f.noTemporaryFiles();
+});
+
+test('archive mode rejects a bad hash before installing', realPackage, (t) => {
+  const f = fixture(t);
+  const result = f.run('--archive', archive, '--sha256', '0'.repeat(64), '--expected-version', '0.5.0');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /SHA-256 不匹配/);
+  assert.equal(existsSync(f.destination), false);
+  f.noTemporaryFiles();
+});
+
+test('wait-pid waits for the current process to exit before installing', realPackage, async (t) => {
+  const f = fixture(t);
+  const child = spawn('/bin/sleep', ['1'], { stdio: 'ignore' });
+  t.after(() => child.kill());
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const started = Date.now();
+  const result = f.run('--archive', archive, '--sha256', digest(archive), '--expected-version', '0.5.0', '--wait-pid', String(child.pid));
+  const elapsed = Date.now() - started;
+  await new Promise(resolve => child.once('exit', resolve));
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(elapsed >= 800, `installer should wait for pid, elapsed=${elapsed}`);
   f.noTemporaryFiles();
 });
 

@@ -4,13 +4,17 @@
 set -euo pipefail
 
 main() {
-  local version="0.4.9"
-  local sha256="d915827867ee42b023a425dbbaa30c287ac7c26e7d3d60c6df11c9df7ab12f5f"
+  local version="0.5.0"
+  local sha256="c0c5da55c6b53439b7b7f6f4ddb4dadcc9e2e749f54e5d9f6dde902ffc31d221"
   local url="https://www.huanghao.ink/downloads/AI-Quota-Monitor-v${version}-macos-universal.zip"
   local app_name="余量 AI Quota Monitor"
   local legacy_name="余量"
   local bundle_id="local.rex.quota.preview"
   local install_dir="${HOME}/Applications"
+  local archive_override=""
+  local expected_sha256="$sha256"
+  local expected_version="$version"
+  local wait_pid=""
   local work_dir="" stage_dir="" destination="" legacy_destination="" lock_dir="" backup_moved=0 legacy_moved=0 installed=0
 
   fail() { printf '安装失败：%s\n' "$*" >&2; exit 1; }
@@ -42,6 +46,18 @@ main() {
       --dir)
         [[ $# -ge 2 && -n "$2" ]] || fail "--dir 后需要安装目录。"
         install_dir="$2"; shift 2 ;;
+      --archive)
+        [[ $# -ge 2 && -n "$2" ]] || fail "--archive 后需要本地更新包路径。"
+        archive_override="$2"; shift 2 ;;
+      --sha256)
+        [[ $# -ge 2 && -n "$2" ]] || fail "--sha256 后需要哈希值。"
+        expected_sha256="$2"; shift 2 ;;
+      --expected-version)
+        [[ $# -ge 2 && -n "$2" ]] || fail "--expected-version 后需要版本号。"
+        expected_version="$2"; shift 2 ;;
+      --wait-pid)
+        [[ $# -ge 2 && -n "$2" ]] || fail "--wait-pid 后需要进程号。"
+        wait_pid="$2"; shift 2 ;;
       --version) printf '%s\n' "$version"; return ;;
       --help|-h)
         printf '余量 AI Quota Monitor 安装器\n用法：bash install.sh [--dir /绝对路径]\n默认：~/Applications/余量 AI Quota Monitor.app\n'
@@ -81,22 +97,38 @@ main() {
       fail "无法确认余量是否在运行，请检查进程访问权限。"
     }
   }
+  if [[ -n "$wait_pid" ]]; then
+    local waited=0
+    while kill -0 "$wait_pid" 2>/dev/null; do
+      local state
+      state="$(ps -o stat= -p "$wait_pid" 2>/dev/null | tr -d ' ')"
+      [[ -z "$state" || "$state" == Z* ]] && break
+      (( waited++ < 120 )) || fail "等待 App 退出超时。"
+      sleep 1
+    done
+  fi
   ensure_not_running
 
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
   work_dir="$(mktemp -d "${TMPDIR:-/tmp}/rexquota-download.XXXXXX")"
-  local archive="$work_dir/release.zip"
-  printf '正在下载余量 v%s…\n' "$version"
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-    --connect-timeout 15 --max-time 120 --retry 2 --output "$archive" "$url"
-  printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "下载包 SHA-256 不匹配，未修改已有安装。"
+  local archive
+  if [[ -n "$archive_override" ]]; then
+    [[ -f "$archive_override" && ! -L "$archive_override" ]] || fail "本地更新包不存在或不是普通文件：$archive_override"
+    archive="$archive_override"
+  else
+    archive="$work_dir/release.zip"
+    printf '正在下载余量 v%s…\n' "$version"
+    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+      --connect-timeout 15 --max-time 120 --retry 2 --output "$archive" "$url"
+  fi
+  printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "下载包 SHA-256 不匹配，未修改已有安装。"
   ditto -x -k "$archive" "$work_dir/unpacked"
   local candidate="$work_dir/unpacked/${app_name}.app"
   [[ -d "$candidate" && ! -L "$candidate" ]] || fail "发布包缺少${app_name}.app。"
   [[ "$(plutil -extract CFBundleIdentifier raw "$candidate/Contents/Info.plist")" == "$bundle_id" ]] || fail "应用标识不匹配。"
-  [[ "$(plutil -extract CFBundleShortVersionString raw "$candidate/Contents/Info.plist")" == "$version" ]] || fail "应用版本不匹配。"
+  [[ "$(plutil -extract CFBundleShortVersionString raw "$candidate/Contents/Info.plist")" == "$expected_version" ]] || fail "应用版本不匹配。"
   [[ -x "$candidate/Contents/MacOS/RexQuota" ]] || fail "应用可执行文件缺失。"
   codesign --verify --deep --strict "$candidate" || fail "应用签名校验未通过，未修改已有安装。"
 
@@ -122,7 +154,7 @@ main() {
   fi
   mv "$stage_dir/${app_name}.app" "$destination"
   installed=1
-  printf '已安装余量 AI Quota Monitor v%s：%s\n' "$version" "$destination"
+  printf '已安装余量 AI Quota Monitor v%s：%s\n' "$expected_version" "$destination"
   if [[ "$legacy_moved" == 1 ]]; then printf '已迁移旧版「%s.app」到新名称。\n' "$legacy_name"; fi
   printf '打开方式：open "%s"\n' "$destination"
   printf '当前版本未做 Apple 公证；若系统拦截，请在 Finder 中右键 App →「打开」。\n'

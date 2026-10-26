@@ -51,6 +51,7 @@ cp "$scratch/out/Products/Release/RexQuota" "$app/Contents/MacOS/RexQuota"
 cp packaging/Info.plist "$app/Contents/Info.plist"
 cp Sources/RexQuota/Resources/antigravity-logo.png "$app/Contents/Resources/antigravity-logo.png"
 cp Sources/RexQuota/Resources/grok-bot-icon.png "$app/Contents/Resources/grok-bot-icon.png"
+cp scripts/install.sh "$app/Contents/Resources/install.sh"
 
 codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"

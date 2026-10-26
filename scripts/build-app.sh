@@ -12,6 +12,7 @@ zsh "$task_root/scripts/build-icons.sh"
 cp "$task_root/artifacts/icons/AppIcon.icns" "$task_bundle/Contents/Resources/AppIcon.icns"
 cp Sources/RexQuota/Resources/antigravity-logo.png "$task_bundle/Contents/Resources/antigravity-logo.png"
 cp Sources/RexQuota/Resources/grok-bot-icon.png "$task_bundle/Contents/Resources/grok-bot-icon.png"
+cp scripts/install.sh "$task_bundle/Contents/Resources/install.sh"
 identity="$(zsh "$task_root/scripts/signing-identity.sh")"
 if [[ -n "$identity" ]]; then
   codesign --force --sign "$identity" "$task_bundle"

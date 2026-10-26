@@ -180,6 +180,22 @@ struct QuotaTests {
             try expect(ProviderLinks.topUpURL(for: id) == nil, "no guessed top-up URL for \(id)")
         }
     }
+    func testUpdateManifest() throws {
+        let url = URL(string: "https://www.huanghao.ink/downloads/AI-Quota-Monitor-v0.5.1-macos-universal.zip")!
+        let manifest = UpdateManifest(schema: 1, version: "0.5.1", build: 15, minOS: "14.0", url: url, sha256: String(repeating: "a", count: 64), size: 123, publishedAt: "2026-10-27", notes: "test")
+        try expect(manifest.isStructurallyValid(), "valid manifest must pass structural checks")
+        try expect(manifest.isNewer(thanVersion: "0.5.0", build: 14), "higher build is newer")
+        try expect(!manifest.isNewer(thanVersion: "0.5.1", build: 15), "same build/version is not newer")
+        try expect(UpdateManifest.compareVersions("0.5.10", "0.5.9") == 1, "semver compares numerically")
+        try expect(manifest.supports(macOS: OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0)), "macOS 14 is supported")
+        try expect(!manifest.supports(macOS: OperatingSystemVersion(majorVersion: 13, minorVersion: 9, patchVersion: 0)), "macOS 13 is rejected")
+        let badSchema = UpdateManifest(schema: 2, version: "0.5.1", build: 15, minOS: nil, url: url, sha256: String(repeating: "a", count: 64), size: 123, publishedAt: nil, notes: nil)
+        try expect(!badSchema.isStructurallyValid(), "unknown schema is rejected")
+        let badHash = UpdateManifest(schema: 1, version: "0.5.1", build: 15, minOS: nil, url: url, sha256: "abc", size: 123, publishedAt: nil, notes: nil)
+        try expect(!badHash.isStructurallyValid(), "short hash is rejected")
+        let http = UpdateManifest(schema: 1, version: "0.5.1", build: 15, minOS: nil, url: URL(string: "http://www.huanghao.ink/x.zip")!, sha256: String(repeating: "a", count: 64), size: 123, publishedAt: nil, notes: nil)
+        try expect(!http.isStructurallyValid(), "non-HTTPS URL is rejected")
+    }
     func testResetDescriptionBeyondADayCarriesDate() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -206,9 +222,10 @@ struct QuotaTests {
         try checks.testIndependentBucketRaisesLowQuota()
         try checks.testProviderLinks()
         try checks.testResetDescriptionBeyondADayCarriesDate()
+        try checks.testUpdateManifest()
         try checks.testRefreshLedger()
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("13 Swift check groups passed (domain, native parsers, Argon group, independent low quota, provider links, reset format, refresh ledger, docking/warnings, real child transport).")
+        print("14 Swift check groups passed (domain, native parsers, Argon group, independent low quota, provider links, reset format, update manifest, refresh ledger, docking/warnings, real child transport).")
     }
 }

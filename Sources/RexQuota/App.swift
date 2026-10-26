@@ -14,6 +14,7 @@ final class QuotaStore: ObservableObject {
     @Published var message: String?
     @Published var theme = 0 { didSet { savePreferences() } }
     @Published var proxy = "" { didSet { savePreferences() } }
+    @Published var automaticUpdates = true { didSet { savePreferences(); UpdateController.shared.automaticUpdatesChanged() } }
     @Published var settingsMessage: String?
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
     var displaySnapshot: QuotaSnapshot { demo ? demoSnapshot : snapshot }
@@ -39,6 +40,7 @@ final class QuotaStore: ObservableObject {
         if let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("preferences.json")),
             let prefs = try? JSONDecoder().decode(Preferences.self, from: data) {
             theme = (0...2).contains(prefs.theme) ? prefs.theme : 0; proxy = prefs.proxy
+            automaticUpdates = prefs.automaticUpdates ?? true
         }
         load()
     }
@@ -103,7 +105,7 @@ final class QuotaStore: ObservableObject {
             self.busy = false; self.operation = nil
         }
     }
-    private struct Preferences: Codable { var theme: Int; var proxy: String }
+    private struct Preferences: Codable { var theme: Int; var proxy: String; var automaticUpdates: Bool? }
     private func ensureDirectory() throws {
         try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
@@ -115,8 +117,8 @@ final class QuotaStore: ObservableObject {
     }
     private func savePreferences() {
         guard !ProcessInfo.processInfo.arguments.contains("--render-previews") else { return }
-        do { try write(Preferences(theme: theme, proxy: proxy), to: stateDirectory.appendingPathComponent("preferences.json")) }
-        catch { settingsMessage = "外观与连接设置未能保存" }
+        do { try write(Preferences(theme: theme, proxy: proxy, automaticUpdates: automaticUpdates), to: stateDirectory.appendingPathComponent("preferences.json")) }
+        catch { settingsMessage = "外观、连接与更新设置未能保存" }
     }
     private func saveSnapshot() {
         do { try write(snapshot, to: snapshotURL) }
@@ -366,7 +368,7 @@ struct LivePanel: View {
                 toggleMode: { store.demo.toggle(); store.message = nil },
                 toggleTheme: { store.theme = (store.theme + 1) % 3 },
                 refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) },
-                connections: { PanelController.shared.showConnections(store: store) })
+                connections: { PanelController.shared.showSettings(store: store) })
                 .onHover { if desktop { controller.hover($0) } }
             }
         }
@@ -390,24 +392,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let store = Self.store {
             PanelController.shared.show(store: store)
             let arguments = ProcessInfo.processInfo.arguments
-            if arguments.contains("--verify-widget") {
+            if arguments.contains("--verify-login-plist") {
+                let path = "/Applications/余量 AI Quota Monitor.app"
+                let pass = (try? LoginItemManager.plistData(appPath: path)).flatMap(LoginItemManager.appPath(from:)) == path
+                print(pass ? "PASS: login plist encodes the current app path" : "FAIL: login plist path mismatch")
+                exit(pass ? 0 : 1)
+            } else if arguments.contains("--verify-login-state") {
+                let manager = LoginItemManager.shared
+                print("enabled=\(manager.enabled) canManage=\(manager.canManage) plist=\(manager.plistURL.path)")
+                exit(manager.enabled ? 0 : 1)
+            } else if let index = arguments.firstIndex(of: "--set-login-item"), arguments.indices.contains(index + 1) {
+                let value = arguments[index + 1] == "on"
+                LoginItemManager.shared.setEnabled(value)
+                print("enabled=\(LoginItemManager.shared.enabled) message=\(LoginItemManager.shared.statusMessage ?? "")")
+                exit(LoginItemManager.shared.enabled == value ? 0 : 1)
+            } else if arguments.contains("--verify-widget") {
                 Task { @MainActor in
                     do { try await PanelController.shared.verifyWidget(); exit(0) }
                     catch { print("Widget verification failed: \(error)"); exit(1) }
                 }
-            } else if arguments.contains("--verify-connections-window") {
+            } else if arguments.contains("--verify-connections-window") || arguments.contains("--verify-settings-window") {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(600))
-                    PanelController.shared.showConnections(store: store)
+                    PanelController.shared.showSettings(store: store)
                     try? await Task.sleep(for: .milliseconds(600))
-                    let visible = NSApp.windows.filter { $0.title == "余量 · 连接设置" && $0.isVisible }
+                    let visible = NSApp.windows.filter { $0.title == "余量 · 设置" && $0.isVisible }
                     let size = visible.first?.contentView?.fittingSize ?? .zero
-                    let pass = visible.count == 1 && size.width >= 300 && size.height >= 200
+                    let pass = visible.count == 1 && size.width >= 300 && size.height >= 300
                     for window in visible { window.close() }
-                    print(pass ? "PASS: connection window opens from the desktop rail (\(Int(size.width))x\(Int(size.height)))" : "FAIL: connection window did not open")
+                    print(pass ? "PASS: settings window opens from the desktop rail (\(Int(size.width))x\(Int(size.height)))" : "FAIL: settings window did not open")
                     exit(pass ? 0 : 1)
                 }
-            } else { store.start() }
+            } else if arguments.contains("--verify-update-flow") {
+                UpdateController.shared.start(store: store)
+                Task { @MainActor in
+                    await UpdateController.shared.check(manual: true)
+                    for _ in 0..<20 {
+                        if UpdateController.shared.pending != nil { break }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    guard UpdateController.shared.pending != nil else {
+                        print("FAIL: update flow did not stage a package (\(UpdateController.shared.detail))")
+                        exit(2)
+                    }
+                    UpdateController.shared.requestInstallNow()
+                }
+            } else {
+                store.start()
+                UpdateController.shared.start(store: store)
+                LoginItemManager.shared.refresh()
+            }
         }
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in Task { @MainActor in Self.store?.suspend() } })
@@ -423,15 +457,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) { Self.store?.stop() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if shuttingDown { return .terminateLater }
+        if shuttingDown { return .terminateNow }
         guard Self.userRequestedTermination || systemPowerOff else {
             fputs("Warning: Spurious application termination request intercepted and cancelled.\n", stderr)
             PanelController.shared.validateScreenState()
             return .terminateCancel
         }
+        if Self.userRequestedTermination && !systemPowerOff && UpdateController.shared.shouldInstallOnQuit {
+            if !UpdateController.shared.prepareInstallOnQuit() {
+                fputs("Warning: update install helper could not be started; pending update retained.\n", stderr)
+            }
+        }
         shuttingDown = true
-        Task { @MainActor in await Self.store?.shutdown(); sender.reply(toApplicationShouldTerminate: true) }
-        return .terminateLater
+        Self.store?.stop()
+        // Do not return .terminateLater here: NSApplication's termination
+        // nested event loop does not reliably drain main-queue/Task replies.
+        // Stop work synchronously; the on-quit updater waits for this PID.
+        return .terminateNow
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if let store = Self.store { PanelController.shared.show(store: store) }

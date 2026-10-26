@@ -181,11 +181,11 @@ struct RailDetails: View {
                 Text(provider.balance != nil ? "可用余额" : "剩余额度").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.secondary)
             }
             if provider.refreshIssue != nil {
-                Button { PanelController.shared.showConnections() } label: {
+                Button { PanelController.shared.showSettings() } label: {
                     HStack(spacing: 6) {
                         Image(systemName: provider.id == "deepseek" ? "key" : "gearshape")
                             .font(.system(size: 10, weight: .semibold))
-                        Text(provider.id == "deepseek" ? "保存 DeepSeek 密钥" : "打开连接设置")
+                        Text(provider.id == "deepseek" ? "保存 DeepSeek 密钥" : "打开设置")
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundStyle(palette.ink)
@@ -193,7 +193,7 @@ struct RailDetails: View {
                     .background(palette.accent.opacity(0.10), in: Capsule())
                     .overlay(Capsule().stroke(palette.accent.opacity(0.32), lineWidth: 1))
                 }.buttonStyle(.plain)
-                    .help("打开连接设置；DeepSeek 余额读取需要本机保存的官方 API 密钥")
+                    .help("打开设置；DeepSeek 余额读取需要本机保存的官方 API 密钥")
             }
             if let window = provider.primary {
                 VStack(alignment: .leading, spacing: 3) {
@@ -408,7 +408,7 @@ struct RailOptions: View {
             option(demo ? "查看真实数据" : "设计预览", icon: "circle.lefthalf.filled", action: toggleMode)
             option("外观 · 系统／浅色／深色", icon: "moon", action: toggleTheme)
             option("固定到桌面", icon: "pin", action: pin)
-            option("连接设置", icon: "link", action: connections)
+            option("设置", icon: "gearshape", action: connections)
             Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 5)
             option("隐藏竖条", icon: "eye.slash", action: { PanelController.shared.hide() })
             option("退出余量", icon: "power", action: { AppDelegate.requestUserTermination() })

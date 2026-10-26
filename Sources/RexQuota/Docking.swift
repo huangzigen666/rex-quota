@@ -54,7 +54,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
     @Published private(set) var dock: RailDock = .floating
     @Published private(set) var collapsed = false
     private var window: DesktopPanel?
-    private var connectionsWindow: NSWindow?
+    private var settingsWindow: NSWindow?
     private var store: QuotaStore?
     private var screen: NSScreen?
     private var centerY: CGFloat = 0
@@ -115,27 +115,27 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
     // The desktop rail is a bare NSHostingView, not a SwiftUI scene, so the
     // scene-level openWindow action cannot be relied on there. AppKit owns the
     // connection window so the DeepSeek key is always reachable from the rail.
-    func showConnections(store: QuotaStore? = nil) {
+    func showSettings(store: QuotaStore? = nil) {
         if let store { self.store = store }
         guard let store else { return }
-        if let window = connectionsWindow {
+        if let window = settingsWindow {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let controller = NSHostingController(rootView: ConnectionSettings(store: store))
+        let controller = NSHostingController(rootView: AppSettings(store: store))
         controller.sizingOptions = [.preferredContentSize]
         controller.view.layoutSubtreeIfNeeded()
         let fitted = controller.view.fittingSize
-        let contentSize = NSSize(width: max(440, fitted.width), height: fitted.height >= 200 ? fitted.height : 620)
+        let contentSize = NSSize(width: max(460, fitted.width), height: fitted.height >= 300 ? fitted.height : 760)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: contentSize),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "余量 · 连接设置"
+        window.title = "余量 · 设置"
         window.contentViewController = controller
         window.setContentSize(contentSize)
         window.isReleasedWhenClosed = false
         window.center()
-        connectionsWindow = window
+        settingsWindow = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }

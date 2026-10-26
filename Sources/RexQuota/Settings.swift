@@ -1,49 +1,92 @@
 import SwiftUI
 
-struct ConnectionSettings: View {
+struct AppSettings: View {
     @ObservedObject var store: QuotaStore
+    @ObservedObject private var login = LoginItemManager.shared
+    @ObservedObject private var updates = UpdateController.shared
     @State private var key = ""
     @State private var proxy = ""
     @Environment(\.colorScheme) private var scheme
     private var palette: Palette { Palette(dark: scheme == .dark) }
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?" }
+    private var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?" }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("连接你的额度").font(.system(size: 23, weight: .medium))
-                Text("只读取额度，不发送模型任务。未接通的来源不会显示假百分比。")
-                    .font(.system(size: 11)).foregroundStyle(palette.secondary)
-            }
-            VStack(spacing: 0) {
-                ForEach(store.snapshot.providers) { provider in
-                    HStack(spacing: 12) {
-                        AgentGlyph(id: provider.id, color: providerColor(provider.id))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(provider.name).font(.system(size: 12, weight: .medium))
-                            Text(provider.refreshIssue ?? provider.note).font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        Text(railStatus(provider, now: Date())).font(.system(size: 9)).foregroundStyle(palette.secondary)
-                    }.padding(.vertical, 10)
-                    if provider.id != "deepseek" { Rectangle().fill(palette.border).frame(height: 1) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("设置").font(.system(size: 23, weight: .medium))
+                    Text("启动、更新与连接都只影响本机。").font(.system(size: 11)).foregroundStyle(palette.secondary)
                 }
-            }.padding(.horizontal, 14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
-            VStack(alignment: .leading, spacing: 9) {
-                Text("DeepSeek · 已有 API 密钥").font(.system(size: 11, weight: .medium))
-                SecureField("留空则不更改已保存的密钥", text: $key).textFieldStyle(.roundedBorder)
-                Text("只存入本机钥匙串；不创建新密钥、不充值。API 余额不是网页聊天额度。")
-                    .font(.system(size: 10)).foregroundStyle(palette.secondary)
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                Text("网络代理（可选）").font(.system(size: 11, weight: .medium))
-                TextField("留空使用系统网络 · http://127.0.0.1:7892", text: $proxy).textFieldStyle(.roundedBorder)
-            }
-            HStack {
-                Text(store.settingsMessage ?? "Claude / Codex / Antigravity 复用本机现有登录，应用不代替你登录。")
-                    .font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("保存并刷新") { store.saveConnection(key: key, proxy: proxy); key = "" }.buttonStyle(.borderedProminent).tint(palette.accent)
-            }
-        }.padding(28).frame(width: 440).foregroundStyle(palette.ink).background(palette.background)
-            .onAppear { proxy = store.proxy }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("启动与更新").font(.system(size: 12, weight: .semibold))
+                    Toggle("登录时自动启动", isOn: Binding(get: { login.enabled }, set: { login.setEnabled($0) }))
+                        .toggleStyle(.switch)
+                        .disabled(!login.canManage)
+                    Text("登录 macOS 后在后台打开余量。").font(.system(size: 10)).foregroundStyle(palette.secondary)
+                    if let message = login.statusMessage {
+                        Text(message).font(.system(size: 10)).foregroundStyle(palette.low).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Rectangle().fill(palette.border).frame(height: 1)
+                    Toggle("自动更新", isOn: $store.automaticUpdates).toggleStyle(.switch)
+                    Text("自动检查并下载新版本；退出余量时安装，不在工作时强制重启。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Text("当前版本 \(version) (\(build))").font(.system(size: 10)).foregroundStyle(palette.secondary)
+                        Spacer()
+                        Button("检查更新") { Task { await updates.check(manual: true) } }
+                            .disabled(updates.phase == .checking || updates.phase == .downloading)
+                    }
+                    if !updates.detail.isEmpty {
+                        Text(updates.detail).font(.system(size: 10)).foregroundStyle(updates.phase == .failed ? palette.low : palette.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        if updates.pending != nil {
+                            Button("退出并安装") { updates.requestInstallNow() }.buttonStyle(.borderedProminent).tint(palette.accent)
+                        }
+                        if updates.phase == .failed || updates.phase == .available {
+                            Button("打开下载页") { updates.openDownloadPage() }
+                        }
+                    }
+                }.padding(14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("连接你的额度").font(.system(size: 17, weight: .medium))
+                    Text("只读取额度，不发送模型任务。未接通的来源不会显示假百分比。").font(.system(size: 10)).foregroundStyle(palette.secondary)
+                }
+                VStack(spacing: 0) {
+                    ForEach(store.snapshot.providers) { provider in
+                        HStack(spacing: 12) {
+                            AgentGlyph(id: provider.id, color: providerColor(provider.id))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(provider.name).font(.system(size: 12, weight: .medium))
+                                Text(provider.refreshIssue ?? provider.note).font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            Text(railStatus(provider, now: Date())).font(.system(size: 9)).foregroundStyle(palette.secondary)
+                        }.padding(.vertical, 10)
+                        if provider.id != "deepseek" { Rectangle().fill(palette.border).frame(height: 1) }
+                    }
+                }.padding(.horizontal, 14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("DeepSeek · 已有 API 密钥").font(.system(size: 11, weight: .medium))
+                    SecureField("留空则不更改已保存的密钥", text: $key).textFieldStyle(.roundedBorder)
+                    Text("只存入本机钥匙串；不创建新密钥、不充值。API 余额不是网页聊天额度。").font(.system(size: 10)).foregroundStyle(palette.secondary)
+                }
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("网络代理（可选）").font(.system(size: 11, weight: .medium))
+                    TextField("留空使用系统网络 · http://127.0.0.1:7892", text: $proxy).textFieldStyle(.roundedBorder)
+                }
+                HStack {
+                    Text(store.settingsMessage ?? "Claude / Codex / Antigravity 复用本机现有登录，应用不代替你登录。")
+                        .font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("保存并刷新") { store.saveConnection(key: key, proxy: proxy); key = "" }.buttonStyle(.borderedProminent).tint(palette.accent)
+                }
+            }.padding(28)
+        }
+        .frame(width: 460, height: 760)
+        .foregroundStyle(palette.ink).background(palette.background)
+        .onAppear { proxy = store.proxy }
     }
 }

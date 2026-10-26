@@ -25,7 +25,7 @@ bash scripts/install.sh
 
 ## 行为
 
-- 版本固定为 v0.4.9，使用正式域名下载通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
+- 版本固定为 v0.5.0，使用正式域名下载通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
 - 默认不需要管理员权限、不自动打开应用、不改登录项；应用仍未做 Apple 公证，不自动移除 quarantine 或修改系统安全设置。
 - 拒绝覆盖软链接或其他应用，运行中的 RexQuota 需先退出；同目录安装使用锁避免并发替换。
 - 同一安装目录下的旧名「余量.app」会在安装成功后迁移到「余量 AI Quota Monitor.app」；安装失败时恢复旧名。
@@ -38,7 +38,7 @@ bash -n scripts/install.sh
 node --test Tests/installer.test.mjs
 ```
 
-真实包测试需要 macOS 和本地 `artifacts/AI-Quota-Monitor-v0.4.9-macos-universal.zip`，可通过 `REXQUOTA_TEST_ARCHIVE` 指向同一已验证发布包。测试仅安装到随机临时目录。测试中的网络故障、坏哈希、签名失败、旧名迁移和最终 rename 失败用于检验旧版保留与回滚，实际下载和生产执行另行记录。
+真实包测试需要 macOS 和本地 `artifacts/AI-Quota-Monitor-v0.5.0-macos-universal.zip`，可通过 `REXQUOTA_TEST_ARCHIVE` 指向同一已验证发布包。测试仅安装到随机临时目录。测试中的网络故障、坏哈希、签名失败、旧名迁移、archive 模式、wait-pid 和最终 rename 失败用于检验旧版保留与回滚，实际下载和生产执行另行记录。
 
 安装器真源为 `rex-quota/scripts/install.sh`，发布时逐字节复制到网站的 `public/install-rexquota.sh`。以后发新版本必须同步安装器中的版本与 SHA-256，并核对下载页、实际发布包和脚本 pin 一致。未发布前不将上述公网命令标为已可用。
 
@@ -64,3 +64,13 @@ node --test Tests/installer.test.mjs
 - 安装器默认 `~/Applications/余量 AI Quota Monitor.app`，同目录旧 `余量.app` 在成功后迁移、失败时恢复；安装器 SHA-256 `37c834cfc5858282ef59130cfe4821b439cc7020b0c26705df88023eb2f0a010`。
 - `bash -n scripts/install.sh` 通过；`node --test Tests/installer.test.mjs`：13 通过、1 跳过（需 `REXQUOTA_TEST_NETWORK=1` 的公网测试），含旧名迁移与迁移失败回滚用例。
 - 线上验证：页面已显示 v0.4.9；zip HTTP 200、2,938,501 bytes、哈希与本地一致；安装器与源脚本逐字节一致；`REXQUOTA_TEST_NETWORK=1` 公网隔离安装 14/14 通过。未做 Apple 公证。
+
+### v0.5.0 登录启动与自动更新（2026-10-27）
+
+- 版本 0.5.0/build14；公开包 `AI-Quota-Monitor-v0.5.0-macos-universal.zip`，3,126,552 bytes，SHA-256 `c0c5da55c6b53439b7b7f6f4ddb4dadcc9e2e749f54e5d9f6dde902ffc31d221`。
+- 设置窗口「余量 · 设置」新增「登录时自动启动」和「自动更新」；自动更新检查/下载后，在退出余量时安装，不强制重启。
+- 自动更新清单：`https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json`；只接受同一 TeamIdentifier 的签名包，0.4.9 需手动安装 0.5.0 一次后才能自动更新。
+- 安装器新增内部 `--archive/--sha256/--expected-version/--wait-pid`；公开默认行为不变。安装器 SHA-256 `ffa24a3851cb70806ff8117afb124c5f542fe9a90b4c53a26bb7be572dd79472`。
+- `node --test Tests/installer.test.mjs`：17 通过、1 跳过（公网网络测试）；含 archive、wait-pid、旧名迁移和回滚。
+- 隔离的 0.5.0 → 0.5.1 本地更新测试：下载、SHA、TeamIdentifier、退出安装均通过，安装后版本为 0.5.1。
+- 公网页面/安装器/清单与 `REXQUOTA_TEST_NETWORK=1` 验证待部署后记录。

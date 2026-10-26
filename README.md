@@ -2,6 +2,8 @@
 
 AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for Codex, Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
 
+v0.5.0 在「余量 · 设置」中加入「登录时自动启动」和「自动更新」。自动更新会从 huanghao.ink 清单检查、下载并校验同 TeamIdentifier 的签名包，在退出余量时安装，不在工作时强制重启。0.4.9 没有更新器，需手动安装 0.5.0 一次；之后由应用内更新器接管。详见[登录启动与自动更新](docs/STAGE-15-LAUNCH-AND-UPDATES.md)。
+
 v0.4.9 将公开包与安装目标名称改为「余量 AI Quota Monitor.app」；终端安装器会把旧「余量.app」迁移到新名称，Bundle ID、签名与功能不变。公开包改名为 `AI-Quota-Monitor-v0.4.9-macos-universal.zip`。详见[公开包应用名迁移](docs/STAGE-14-APP-NAME.md)。
 
 v0.4.8 修复 macOS 15 Sequoia 控制中心外置渲染（FrontBoard / FBSScene）在屏幕捕获、投屏、多屏插拔断开时触发 BlockSentinel 失败导致自动退出的缺陷。将 `applicationShouldTerminate:` 升级为显式意图守卫：仅允许用户显式点击「退出余量」或真正系统关机/注销，自动拦截私有框架抛出的非预期终止动作并自愈；横向菜单栏在断开与重连时补充自动场景恢复（`validateScreenState`）与子视图隔离（`autoresizingMask`）。详细分析见 `docs/STAGE-13-SEQUOIA-TERMINATION-GUARD.md`。
@@ -96,7 +98,7 @@ artifacts/余量-v0.4.7.app/Contents/MacOS/RexQuota --verify-widget --demo --sta
 
 本机没有 XCTest，Swift 检查使用无测试框架依赖的独立可执行程序。Node 使用内建测试运行器。检查覆盖真实解析行为和负向输入，不以源码字符串代替行为验证。
 
-Swift 检查包含十三组：额度领域、三家原生解析、Antigravity 三分组（含 Gemini 4 Argon 独立周额度）解析、独立低额度桶、重置时间格式、失败保留/退避/旧 relay、真实子进程分片协议、超时与取消、DeepSeek 密钥导入解析与保存 seam，以及贴边坐标与低额度提醒的边界。新增的显示规则证据见 `docs/STAGE-05-ARGON-QUOTA.md`；v0.4.3 的对比度与字号调整见 `docs/STAGE-06-READABILITY.md`（只改显示，不新增核心检查，全部检查重跑通过）。v0.4 原生窗口检查另覆盖 11 项行为，使用隔离合成额度；见 `docs/STAGE-04-GLASS-DOCKING.md`。原生进程 171 秒运行与多次采集是 v0.3 证据；实际设置窗口与详情点击通过；v0.4.5 起连接设置窗口有原生自动检查（`--verify-connections-window`），真实密钥保存与余额刷新已在本机验收，见 `docs/STAGE-10-DEEPSEEK-KEY-RECOVERY.md`。ImageRenderer 不支持原生输入控件，其输出不能代替设置窗口截图。
+Swift 检查包含十四组：额度领域、三家原生解析、Antigravity 三分组（含 Gemini 4 Argon 独立周额度）解析、独立低额度桶、重置时间格式、更新清单版本比较、失败保留/退避/旧 relay、真实子进程分片协议、超时与取消、DeepSeek 密钥导入解析与保存 seam，以及贴边坐标与低额度提醒的边界。新增的显示规则证据见 `docs/STAGE-05-ARGON-QUOTA.md`；v0.4.3 的对比度与字号调整见 `docs/STAGE-06-READABILITY.md`（只改显示，不新增核心检查，全部检查重跑通过）。v0.4 原生窗口检查另覆盖 11 项行为，使用隔离合成额度；见 `docs/STAGE-04-GLASS-DOCKING.md`。原生进程 171 秒运行与多次采集是 v0.3 证据；实际设置窗口与详情点击通过；v0.4.5 起连接设置窗口有原生自动检查（`--verify-connections-window`），真实密钥保存与余额刷新已在本机验收，见 `docs/STAGE-10-DEEPSEEK-KEY-RECOVERY.md`。ImageRenderer 不支持原生输入控件，其输出不能代替设置窗口截图。
 
 `probe.mjs` 可以用 `--providers codex,deepseek` 限定来源，`--output evidence/other.json` 指定项目内输出。每家单独报告失败，密钥与原始 stderr 不输出。辅助进程有超时，Codex 仅发送初始化和额度读取 RPC。
 

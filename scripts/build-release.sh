@@ -22,6 +22,7 @@ zsh "$task_root/scripts/build-icons.sh"
 cp "$task_root/artifacts/icons/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 cp Sources/RexQuota/Resources/antigravity-logo.png "$app/Contents/Resources/antigravity-logo.png"
 cp Sources/RexQuota/Resources/grok-bot-icon.png "$app/Contents/Resources/grok-bot-icon.png"
+cp scripts/install.sh "$app/Contents/Resources/install.sh"
 identity="$(zsh "$task_root/scripts/signing-identity.sh")"
 if [[ -n "$identity" ]]; then
   codesign --force --sign "$identity" "$app"
