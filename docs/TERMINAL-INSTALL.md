@@ -63,4 +63,4 @@ node --test Tests/installer.test.mjs
 - zip 内 App 为 `余量 AI Quota Monitor.app`；Bundle ID `local.rex.quota.preview` 与可执行文件 `RexQuota` 未变。
 - 安装器默认 `~/Applications/余量 AI Quota Monitor.app`，同目录旧 `余量.app` 在成功后迁移、失败时恢复；安装器 SHA-256 `37c834cfc5858282ef59130cfe4821b439cc7020b0c26705df88023eb2f0a010`。
 - `bash -n scripts/install.sh` 通过；`node --test Tests/installer.test.mjs`：13 通过、1 跳过（需 `REXQUOTA_TEST_NETWORK=1` 的公网测试），含旧名迁移与迁移失败回滚用例。
-- 未做 Apple 公证；公网下载、公网安装与线上页面读回待部署后另记，不将本地测试当作线上验证。
+- 线上验证：页面已显示 v0.4.9；zip HTTP 200、2,938,501 bytes、哈希与本地一致；安装器与源脚本逐字节一致；`REXQUOTA_TEST_NETWORK=1` 公网隔离安装 14/14 通过。未做 Apple 公证。

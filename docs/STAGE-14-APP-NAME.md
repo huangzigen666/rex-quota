@@ -20,8 +20,14 @@
 - `node --test Tests/installer.test.mjs`：13 项通过、1 项跳过（`REXQUOTA_TEST_NETWORK=1` 的公网测试）；包含旧名迁移与迁移失败回滚。
 - `codesign --verify --deep --strict` 对构建 App 与 zip 内 App 通过。
 
+## 线上验证（2026-10-27）
+
+- 网站提交 `1d49ce6` 部署后，`/tools/` 已显示 v0.4.9、新 zip 名与 SHA-256；旧 zip 保留可回退。
+- `GET /downloads/AI-Quota-Monitor-v0.4.9-macos-universal.zip`：HTTP 200、2,938,501 bytes、SHA-256 `d915827867ee42b023a425dbbaa30c287ac7c26e7d3d60c6df11c9df7ab12f5f`，与本地一致。
+- `GET /install-rexquota.sh`：与源脚本逐字节一致，SHA-256 `37c834cfc5858282ef59130cfe4821b439cc7020b0c26705df88023eb2f0a010`。
+- `REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs`：14/14 通过，含真实 HTTPS 下载与隔离安装。
+
 ## 边界
 
 - 未做 Apple 公证；首次打开仍按右键「打开」。
-- 公网下载、公网安装、网站部署与线上哈希读回尚未执行；部署后另行记录，不将本地测试当作线上验证。
 - 旧名迁移只检查同一安装目录；若旧 App 在 `/Applications` 而安装器使用默认 `~/Applications`，需用 `--dir /Applications` 才会迁移该目录内的旧名。
