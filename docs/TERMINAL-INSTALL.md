@@ -73,4 +73,4 @@ node --test Tests/installer.test.mjs
 - 安装器新增内部 `--archive/--sha256/--expected-version/--wait-pid`；公开默认行为不变。安装器 SHA-256 `ffa24a3851cb70806ff8117afb124c5f542fe9a90b4c53a26bb7be572dd79472`。
 - `node --test Tests/installer.test.mjs`：17 通过、1 跳过（公网网络测试）；含 archive、wait-pid、旧名迁移和回滚。
 - 隔离的 0.5.0 → 0.5.1 本地更新测试：下载、SHA、TeamIdentifier、退出安装均通过，安装后版本为 0.5.1。
-- 公网页面/安装器/清单与 `REXQUOTA_TEST_NETWORK=1` 验证待部署后记录。
+- 线上验证：页面已显示 v0.5.0；`latest.json`、zip（3,126,552 bytes、哈希一致）与安装器均 200/字节一致；`REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs` 18/18 通过。GitHub Release `v0.5.0` 资产 digest 一致。

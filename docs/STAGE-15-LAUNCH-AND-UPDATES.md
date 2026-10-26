@@ -35,10 +35,18 @@
 - 隔离更新链路：0.5.0 临时 App → 本地 feed 提供 0.5.1 → 下载/SHA/TeamIdentifier/退出安装 → 临时 App 版本变为 0.5.1，签名校验通过。
 - 公开包：`AI-Quota-Monitor-v0.5.0-macos-universal.zip`，3,126,552 bytes，SHA-256 `c0c5da55c6b53439b7b7f6f4ddb4dadcc9e2e749f54e5d9f6dde902ffc31d221`。
 
+## 线上验证（2026-10-27）
+
+- 网站提交 `b0482df` 部署后，`/tools/` 显示 v0.5.0、新 zip 名、哈希与登录/自动更新说明。
+- `https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json` 返回 200，version/build/url/sha256/size 与本地一致。
+- `GET /downloads/AI-Quota-Monitor-v0.5.0-macos-universal.zip`：HTTP 200、3,126,552 bytes、SHA-256 `c0c5da55c6b53439b7b7f6f4ddb4dadcc9e2e749f54e5d9f6dde902ffc31d221`。
+- 线上 `/install-rexquota.sh` 与源脚本逐字节一致；`REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs`：18/18 通过。
+- GitHub Release `v0.5.0` 的 zip 资产 digest 与本地一致。
+
 ## 边界
 
 - 0.4.9 没有更新器，必须手动安装 0.5.0 一次；0.5.1+ 才能由应用内更新。
 - 未做 Apple 公证；只信任同 TeamIdentifier 签名，不把 `spctl` 拒绝当失败。
 - 登录项使用 LaunchAgent，在系统「允许在后台」显示，不是「登录时打开」列表；这是为兼容 `/Applications` 与 `~/Applications` 安装位置。
 - 自动更新只在用户退出时安装；系统关机不安装，pending 保留到下次启动。
-- 公网下载、公网安装、线上清单/页面与 `REXQUOTA_TEST_NETWORK=1` 待部署后另行读回，不把本地测试当作线上验证。
+- 自动更新从 0.5.0 起才可用；0.4.9 不能自动升级，需手动安装一次。
