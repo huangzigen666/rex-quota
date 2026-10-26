@@ -1,4 +1,6 @@
-# 余量 / RexQuota
+# 余量 AI Quota Monitor
+
+AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for Codex, Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
 
 v0.4.8 修复 macOS 15 Sequoia 控制中心外置渲染（FrontBoard / FBSScene）在屏幕捕获、投屏、多屏插拔断开时触发 BlockSentinel 失败导致自动退出的缺陷。将 `applicationShouldTerminate:` 升级为显式意图守卫：仅允许用户显式点击「退出余量」或真正系统关机/注销，自动拦截私有框架抛出的非预期终止动作并自愈；横向菜单栏在断开与重连时补充自动场景恢复（`validateScreenState`）与子视图隔离（`autoresizingMask`）。详细分析见 `docs/STAGE-13-SEQUOIA-TERMINATION-GUARD.md`。
 
