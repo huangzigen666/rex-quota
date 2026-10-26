@@ -45,7 +45,7 @@ swift build -c release --arch arm64 --arch x86_64 \
   --build-system native --scratch-path "$scratch"
 
 stage="$scratch/notarize"
-app="$stage/余量.app"
+app="$stage/余量 AI Quota Monitor.app"
 rm -rf "$stage"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$scratch/out/Products/Release/RexQuota" "$app/Contents/MacOS/RexQuota"
 cp packaging/Info.plist "$app/Contents/Info.plist"
@@ -55,14 +55,14 @@ cp Sources/RexQuota/Resources/grok-bot-icon.png "$app/Contents/Resources/grok-bo
 codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
-upload_zip="$stage/RexQuota-v$version-macos-universal.zip"
+upload_zip="$stage/AI-Quota-Monitor-v$version-macos-universal.zip"
 ditto -c -k --keepParent "$app" "$upload_zip"
 xcrun notarytool submit "$upload_zip" --keychain-profile "$profile" --wait
 xcrun stapler staple "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute -vv "$app"
 
-final_zip="$task_root/artifacts/RexQuota-v$version-macos-universal.zip"
+final_zip="$task_root/artifacts/AI-Quota-Monitor-v$version-macos-universal.zip"
 rm -f "$final_zip"
 ditto -c -k --keepParent "$app" "$final_zip"
 echo "notarized: $app"

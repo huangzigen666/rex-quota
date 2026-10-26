@@ -8,7 +8,7 @@
 curl -fsSL https://www.huanghao.ink/install-rexquota.sh | bash
 ```
 
-默认写入 `~/Applications/余量.app`，无需 sudo。安装后：
+默认写入 `~/Applications/余量 AI Quota Monitor.app`，无需 sudo。安装后：
 
 ```bash
 open "$HOME/Applications/余量.app"
@@ -25,9 +25,10 @@ bash scripts/install.sh
 
 ## 行为
 
-- 版本固定为 v0.4.7，使用正式域名下载通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
+- 版本固定为 v0.4.9，使用正式域名下载通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
 - 默认不需要管理员权限、不自动打开应用、不改登录项；应用仍未做 Apple 公证，不自动移除 quarantine 或修改系统安全设置。
 - 拒绝覆盖软链接或其他应用，运行中的 RexQuota 需先退出；同目录安装使用锁避免并发替换。
+- 同一安装目录下的旧名「余量.app」会在安装成功后迁移到「余量 AI Quota Monitor.app」；安装失败时恢复旧名。
 - 将新 App 暂存到目标目录所在文件系统，已有 App 在替换失败时恢复；用户缓存、偏好和钥匙串不在安装器写入范围。
 
 ## 验证与发布
@@ -37,7 +38,7 @@ bash -n scripts/install.sh
 node --test Tests/installer.test.mjs
 ```
 
-真实包测试需要 macOS 和本地 `artifacts/RexQuota-v0.4.7-macos-universal.zip`，可通过 `REXQUOTA_TEST_ARCHIVE` 指向同一已验证发布包。测试仅安装到随机临时目录。测试中的网络故障、坏哈希、签名失败和最终 rename 失败用于检验旧版保留与回滚，实际下载和生产执行另行记录。
+真实包测试需要 macOS 和本地 `artifacts/AI-Quota-Monitor-v0.4.9-macos-universal.zip`，可通过 `REXQUOTA_TEST_ARCHIVE` 指向同一已验证发布包。测试仅安装到随机临时目录。测试中的网络故障、坏哈希、签名失败、旧名迁移和最终 rename 失败用于检验旧版保留与回滚，实际下载和生产执行另行记录。
 
 安装器真源为 `rex-quota/scripts/install.sh`，发布时逐字节复制到网站的 `public/install-rexquota.sh`。以后发新版本必须同步安装器中的版本与 SHA-256，并核对下载页、实际发布包和脚本 pin 一致。未发布前不将上述公网命令标为已可用。
 
@@ -55,3 +56,11 @@ node --test Tests/installer.test.mjs
 - 2026-10-21T14:59:52Z 实际执行完整公网 `curl … | bash`，HOME 与运行进程探测隔离到临时测试环境；真实网络下载、SHA、签名、版本、图标及临时文件清理检查通过，退出码 0，安装版本 0.4.7。收据为本地 `evidence/terminal-install-release/receipt.json`。未启动 App，未替换用户实际安装。
 
 状态：`DEPLOYED_VERIFIED`（部署身份、HTTP 正文、脚本字节和公网隔离安装）。页面新增区块未另做生产截图验收，不据此声称视觉已验收。
+
+### v0.4.9 命名迁移（2026-10-27）
+
+- 版本 0.4.9/build13；公开包 `AI-Quota-Monitor-v0.4.9-macos-universal.zip`，2,938,501 bytes，SHA-256 `d915827867ee42b023a425dbbaa30c287ac7c26e7d3d60c6df11c9df7ab12f5f`。
+- zip 内 App 为 `余量 AI Quota Monitor.app`；Bundle ID `local.rex.quota.preview` 与可执行文件 `RexQuota` 未变。
+- 安装器默认 `~/Applications/余量 AI Quota Monitor.app`，同目录旧 `余量.app` 在成功后迁移、失败时恢复；安装器 SHA-256 `37c834cfc5858282ef59130cfe4821b439cc7020b0c26705df88023eb2f0a010`。
+- `bash -n scripts/install.sh` 通过；`node --test Tests/installer.test.mjs`：13 通过、1 跳过（需 `REXQUOTA_TEST_NETWORK=1` 的公网测试），含旧名迁移与迁移失败回滚用例。
+- 未做 Apple 公证；公网下载、公网安装与线上页面读回待部署后另记，不将本地测试当作线上验证。

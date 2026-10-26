@@ -4,23 +4,33 @@
 set -euo pipefail
 
 main() {
-  local version="0.4.8"
-  local sha256="0a06a868557cd3a0a3aa4e9bebe7b50fac475e0db851bed5a2e43462b18d546c"
-  local url="https://www.huanghao.ink/downloads/RexQuota-v${version}-macos-universal.zip"
+  local version="0.4.9"
+  local sha256="d915827867ee42b023a425dbbaa30c287ac7c26e7d3d60c6df11c9df7ab12f5f"
+  local url="https://www.huanghao.ink/downloads/AI-Quota-Monitor-v${version}-macos-universal.zip"
+  local app_name="余量 AI Quota Monitor"
+  local legacy_name="余量"
   local bundle_id="local.rex.quota.preview"
   local install_dir="${HOME}/Applications"
-  local work_dir="" stage_dir="" destination="" lock_dir="" backup_moved=0 installed=0
+  local work_dir="" stage_dir="" destination="" legacy_destination="" lock_dir="" backup_moved=0 legacy_moved=0 installed=0
 
   fail() { printf '安装失败：%s\n' "$*" >&2; exit 1; }
   cleanup() {
     local result=$?
+    local restore_failed=0
     trap - EXIT
     if [[ "$backup_moved" == 1 && "$installed" == 0 && -d "$stage_dir/previous.app" ]]; then
       if [[ -e "$destination" || -L "$destination" ]] || ! mv "$stage_dir/previous.app" "$destination"; then
         printf '旧版保留在 %s/previous.app，请手动恢复。\n' "$stage_dir" >&2
-        stage_dir=""
+        restore_failed=1
       fi
     fi
+    if [[ "$legacy_moved" == 1 && "$installed" == 0 && -d "$stage_dir/legacy.app" ]]; then
+      if [[ -e "$legacy_destination" || -L "$legacy_destination" ]] || ! mv "$stage_dir/legacy.app" "$legacy_destination"; then
+        printf '旧版保留在 %s/legacy.app，请手动恢复。\n' "$stage_dir" >&2
+        restore_failed=1
+      fi
+    fi
+    if [[ "$restore_failed" == 1 ]]; then stage_dir=""; fi
     [[ -z "$stage_dir" ]] || rm -rf "$stage_dir"
     [[ -z "$work_dir" ]] || rm -rf "$work_dir"
     [[ -z "$lock_dir" ]] || rmdir "$lock_dir"
@@ -34,7 +44,7 @@ main() {
         install_dir="$2"; shift 2 ;;
       --version) printf '%s\n' "$version"; return ;;
       --help|-h)
-        printf '余量 macOS App 安装器\n用法：bash install.sh [--dir /绝对路径]\n默认：~/Applications/余量.app\n'
+        printf '余量 AI Quota Monitor 安装器\n用法：bash install.sh [--dir /绝对路径]\n默认：~/Applications/余量 AI Quota Monitor.app\n'
         return ;;
       *) fail "未知选项：$1（使用 --help 查看用法）。" ;;
     esac
@@ -46,13 +56,21 @@ main() {
   [[ "${os_version%%.*}" -ge 14 ]] || fail "需要 macOS 14 及以上，当前为 $os_version。"
   case "$(uname -m)" in arm64|x86_64) ;; *) fail "不支持当前处理器架构。" ;; esac
   [[ "$install_dir" == /* ]] || fail "--dir 必须使用绝对路径。"
-  destination="${install_dir%/}/余量.app"
+  destination="${install_dir%/}/${app_name}.app"
+  legacy_destination="${install_dir%/}/${legacy_name}.app"
   [[ ! -L "$destination" ]] || fail "目标 App 是软链接，请选择实际安装目录。"
   if [[ -e "$destination" ]]; then
     [[ -d "$destination" ]] || fail "目标路径已被其他文件占用：$destination"
     local previous_id
-    previous_id="$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist" 2>/dev/null)" || fail "目标目录不是有效的余量 App。"
+    previous_id="$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist" 2>/dev/null)" || fail "目标目录不是有效的余量 AI Quota Monitor App。"
     [[ "$previous_id" == "$bundle_id" ]] || fail "目标目录属于其他应用，不会覆盖。"
+  fi
+  if [[ -e "$legacy_destination" && ! -L "$legacy_destination" && -d "$legacy_destination" ]]; then
+    local legacy_id
+    legacy_id="$(plutil -extract CFBundleIdentifier raw "$legacy_destination/Contents/Info.plist" 2>/dev/null)" || legacy_id=""
+    [[ "$legacy_id" == "$bundle_id" ]] || legacy_destination=""
+  else
+    legacy_destination=""
   fi
 
   ensure_not_running() {
@@ -75,8 +93,8 @@ main() {
     --connect-timeout 15 --max-time 120 --retry 2 --output "$archive" "$url"
   printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "下载包 SHA-256 不匹配，未修改已有安装。"
   ditto -x -k "$archive" "$work_dir/unpacked"
-  local candidate="$work_dir/unpacked/余量.app"
-  [[ -d "$candidate" && ! -L "$candidate" ]] || fail "发布包缺少余量.app。"
+  local candidate="$work_dir/unpacked/${app_name}.app"
+  [[ -d "$candidate" && ! -L "$candidate" ]] || fail "发布包缺少${app_name}.app。"
   [[ "$(plutil -extract CFBundleIdentifier raw "$candidate/Contents/Info.plist")" == "$bundle_id" ]] || fail "应用标识不匹配。"
   [[ "$(plutil -extract CFBundleShortVersionString raw "$candidate/Contents/Info.plist")" == "$version" ]] || fail "应用版本不匹配。"
   [[ -x "$candidate/Contents/MacOS/RexQuota" ]] || fail "应用可执行文件缺失。"
@@ -91,16 +109,21 @@ main() {
   fi
   ensure_not_running
   stage_dir="$(mktemp -d "${install_dir%/}/.rexquota-install.XXXXXX")"
-  ditto "$candidate" "$stage_dir/余量.app"
-  codesign --verify --deep --strict "$stage_dir/余量.app" || fail "暂存应用签名校验未通过。"
+  ditto "$candidate" "$stage_dir/${app_name}.app"
+  codesign --verify --deep --strict "$stage_dir/${app_name}.app" || fail "暂存应用签名校验未通过。"
   # Move within the destination filesystem; restore the old app if replacement fails.
   if [[ -e "$destination" ]]; then
     backup_moved=1
     mv "$destination" "$stage_dir/previous.app"
   fi
-  mv "$stage_dir/余量.app" "$destination"
+  if [[ -n "$legacy_destination" && -e "$legacy_destination" ]]; then
+    legacy_moved=1
+    mv "$legacy_destination" "$stage_dir/legacy.app"
+  fi
+  mv "$stage_dir/${app_name}.app" "$destination"
   installed=1
-  printf '已安装余量 v%s：%s\n' "$version" "$destination"
+  printf '已安装余量 AI Quota Monitor v%s：%s\n' "$version" "$destination"
+  if [[ "$legacy_moved" == 1 ]]; then printf '已迁移旧版「%s.app」到新名称。\n' "$legacy_name"; fi
   printf '打开方式：open "%s"\n' "$destination"
   printf '当前版本未做 Apple 公证；若系统拦截，请在 Finder 中右键 App →「打开」。\n'
   exit 0

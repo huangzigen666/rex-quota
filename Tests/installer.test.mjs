@@ -8,8 +8,8 @@ import { createHash } from 'node:crypto';
 
 const root = resolve(import.meta.dirname, '..');
 const installer = join(root, 'scripts/install.sh');
-const archive = process.env.REXQUOTA_TEST_ARCHIVE || join(root, 'artifacts/RexQuota-v0.4.7-macos-universal.zip');
-const realPackage = { skip: process.platform !== 'darwin' || !existsSync(archive) ? 'Requires macOS and the verified v0.4.7 release ZIP' : false };
+const archive = process.env.REXQUOTA_TEST_ARCHIVE || join(root, 'artifacts/AI-Quota-Monitor-v0.4.9-macos-universal.zip');
+const realPackage = { skip: process.platform !== 'darwin' || !existsSync(archive) ? 'Requires macOS and the verified v0.4.9 release ZIP' : false };
 const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 function fixture(t, mode = 'valid') {
@@ -24,26 +24,29 @@ function fixture(t, mode = 'valid') {
 done
 ${mode === 'bad-hash' ? 'printf corrupted > "$out"' : '/bin/cp "$REXQUOTA_TEST_ARCHIVE" "$out"'}`);
   const env = { ...process.env, HOME: dir, TMPDIR: dir, PATH: `${bin}:${process.env.PATH}`, REXQUOTA_TEST_ARCHIVE: archive };
-  const destination = join(dir, 'Applications', '余量.app');
+  const destination = join(dir, 'Applications', '余量 AI Quota Monitor.app');
+  const legacyDestination = join(dir, 'Applications', '余量.app');
   const run = (...args) => spawnSync('/bin/bash', [installer, ...args], { env, encoding: 'utf8', timeout: 30000 });
-  const previous = (id = 'local.rex.quota.preview') => {
-    mkdirSync(join(destination, 'Contents'), { recursive: true });
-    writeFileSync(join(destination, 'Contents/Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string></dict></plist>`);
-    writeFileSync(join(destination, 'old-version-marker'), 'preserve me');
+  const writeApp = (target, id = 'local.rex.quota.preview') => {
+    mkdirSync(join(target, 'Contents'), { recursive: true });
+    writeFileSync(join(target, 'Contents/Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string></dict></plist>`);
+    writeFileSync(join(target, 'old-version-marker'), 'preserve me');
   };
+  const previous = (id = 'local.rex.quota.preview') => writeApp(destination, id);
+  const legacyPrevious = (id = 'local.rex.quota.preview') => writeApp(legacyDestination, id);
   const noTemporaryFiles = () => {
     assert.equal(readdirSync(dir).some(name => name.startsWith('rexquota-download.')), false);
     if (existsSync(join(dir, 'Applications'))) {
       assert.equal(readdirSync(join(dir, 'Applications')).some(name => name.startsWith('.rexquota-install')), false);
     }
   };
-  return { dir, env, destination, mock, run, previous, noTemporaryFiles };
+  return { dir, env, destination, legacyDestination, mock, run, previous, legacyPrevious, noTemporaryFiles };
 }
 
 test('help and version do not create an installation', (t) => {
   const f = fixture(t);
-  assert.equal(f.run('--version').stdout.trim(), '0.4.7');
-  assert.match(f.run('--help').stdout, /默认：~\/Applications\/余量.app/);
+  assert.equal(f.run('--version').stdout.trim(), '0.4.9');
+  assert.match(f.run('--help').stdout, /默认：~\/Applications\/余量 AI Quota Monitor.app/);
   assert.equal(existsSync(f.destination), false);
 });
 
@@ -104,7 +107,7 @@ test('fresh install verifies and copies the real signed release', realPackage, (
   const f = fixture(t);
   const result = f.run();
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /已安装余量 v0.4.7/);
+  assert.match(result.stdout, /已安装余量 AI Quota Monitor v0.4.9/);
   assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
   assert.equal(spawnSync('codesign', ['--verify', '--deep', '--strict', f.destination]).status, 0);
   f.noTemporaryFiles();
@@ -126,10 +129,34 @@ test('upgrade replaces only the app and retains external preferences', realPacka
 test('failed replacement restores the old app', realPackage, (t) => {
   const f = fixture(t);
   f.previous();
-  f.mock('mv', 'case "$1" in */.rexquota-install.*/余量.app) exit 73 ;; esac\nexec /bin/mv "$@"');
+  f.mock('mv', 'if [[ "$1" == *"/余量 AI Quota Monitor.app" ]]; then exit 73; fi\nexec /bin/mv "$@"');
   const result = f.run();
   assert.equal(result.status, 73, result.stderr);
   assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+  f.noTemporaryFiles();
+});
+
+test('legacy 余量.app is migrated to the new app name', realPackage, (t) => {
+  const f = fixture(t);
+  f.legacyPrevious();
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(f.destination), true);
+  assert.equal(existsSync(f.legacyDestination), false);
+  assert.equal(existsSync(join(f.destination, 'old-version-marker')), false);
+  assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
+  f.noTemporaryFiles();
+});
+
+test('failed replacement restores legacy 余量.app', realPackage, (t) => {
+  const f = fixture(t);
+  f.legacyPrevious();
+  f.mock('mv', 'if [[ "$1" == *"/余量 AI Quota Monitor.app" ]]; then exit 73; fi\nexec /bin/mv "$@"');
+  const result = f.run();
+  assert.equal(result.status, 73, result.stderr);
+  assert.equal(existsSync(f.legacyDestination), true);
+  assert.equal(readFileSync(join(f.legacyDestination, 'old-version-marker'), 'utf8'), 'preserve me');
+  assert.equal(existsSync(f.destination), false);
   f.noTemporaryFiles();
 });
 
