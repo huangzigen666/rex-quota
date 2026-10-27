@@ -20,6 +20,21 @@ test('shared buckets are not duplicated by backward-compatible Codex view', () =
   const result = parseCodex({ rateLimits: bucket, rateLimitsByLimitId: { codex: bucket } });
   assert.equal(result.windows.length, 1);
 });
+test('multiple Codex pools keep bucket names and the main headline', () => {
+  const result = parseCodex({
+    rateLimits: { limitId: 'codex', planType: 'prolite', primary: { usedPercent: 10, windowDurationMins: 10080 } },
+    rateLimitsByLimitId: {
+      codex: { limitId: 'codex', planType: 'prolite', primary: { usedPercent: 10, windowDurationMins: 10080 } },
+      codex_bengalfox: { limitId: 'codex_bengalfox', limitName: 'GPT-5.3-Codex-Spark', primary: { usedPercent: 90, windowDurationMins: 300 } }
+    }
+  });
+  assert.equal(result.windows.length, 2);
+  assert.equal(result.primaryWindowID, 'codex:primary');
+  assert.equal(result.name, 'ChatGPT');
+  assert.equal(result.windows.find(w => w.id === 'codex:primary').label, 'Codex · 本周');
+  assert.equal(result.windows.find(w => w.id === 'codex_bengalfox:primary').label, 'GPT-5.3-Codex-Spark · 5 小时');
+  assert.equal(result.note, 'Codex 额度 · prolite');
+});
 test('malformed percentages and resets fail closed', () => {
   for (const value of [-1, 101, null, '12', NaN]) {
     assert.throws(() => parseCodex({ rateLimits: { primary: { usedPercent: value } } }));

@@ -373,7 +373,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
         collapse(); try await settle()
         store.demo = false
         let now = Date()
-        let low = ProviderSnapshot(id: "codex", name: "Codex", status: "LIVE", source: "synthetic-native-check", observedAt: now.timeIntervalSince1970,
+        let low = ProviderSnapshot(id: "codex", name: "ChatGPT", status: "LIVE", source: "synthetic-native-check", observedAt: now.timeIntervalSince1970,
             windows: [QuotaWindow(id: "5h", label: "5h", remainingPercent: 9)])
         checkWarnings(QuotaSnapshot(providers: [low])); try await settle()
         try check(!collapsed, "fresh low quota opens actual native panel")

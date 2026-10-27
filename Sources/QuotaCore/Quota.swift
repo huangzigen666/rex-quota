@@ -25,15 +25,22 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var observedAt: Double?
     public var note: String
     public var windows: [QuotaWindow]
+    // A multi-bucket source (for example Codex model-specific pools) must name the
+    // account's main pool. Nil keeps the legacy duration-based choice for old caches.
+    public var primaryWindowID: String?
     public var balance: String?
     public var currency: String?
     // A failed refresh must not make the previous observation look current.
     public var refreshIssue: String?
-    public init(id: String, name: String, status: String, source: String, observedAt: Double? = nil, note: String = "", windows: [QuotaWindow] = [], balance: String? = nil, currency: String? = nil) {
+    public init(id: String, name: String, status: String, source: String, observedAt: Double? = nil, note: String = "", windows: [QuotaWindow] = [], primaryWindowID: String? = nil, balance: String? = nil, currency: String? = nil) {
         self.id = id; self.name = name; self.status = status; self.source = source; self.observedAt = observedAt
-        self.note = note; self.windows = windows; self.balance = balance; self.currency = currency
+        self.note = note; self.windows = windows; self.primaryWindowID = primaryWindowID
+        self.balance = balance; self.currency = currency
     }
-    public var primary: QuotaWindow? { windows.first(where: { $0.windowMinutes == 300 }) ?? windows.first }
+    public var primary: QuotaWindow? {
+        if let primaryWindowID, let match = windows.first(where: { $0.id == primaryWindowID }) { return match }
+        return windows.first(where: { $0.windowMinutes == 300 }) ?? windows.first
+    }
     // An independent bucket (for example Gemini 4 Argon's separate weekly quota)
     // must be able to raise a low-quota signal even when the primary 5h pool is healthy.
     public func lowWindows(at now: Date, threshold: Double = LowQuota.threshold) -> [QuotaWindow] {
@@ -96,7 +103,7 @@ public struct QuotaSnapshot: Codable, Sendable {
         self.generatedAt = generatedAt; self.providers = providers
     }
     public static var disconnected: QuotaSnapshot {
-        QuotaSnapshot(providers: [("claude", "Claude"), ("codex", "Codex"), ("agy", "Antigravity"), ("grok", "Grok Bot"), ("deepseek", "DeepSeek")].map {
+        QuotaSnapshot(providers: [("claude", "Claude"), ("codex", "ChatGPT"), ("agy", "Antigravity"), ("grok", "Grok Bot"), ("deepseek", "DeepSeek")].map {
             ProviderSnapshot(id: $0.0, name: $0.1, status: "NOT_CONNECTED", source: "", note: "等待首次额度读取")
         })
     }
@@ -105,8 +112,8 @@ public struct QuotaSnapshot: Codable, Sendable {
         return QuotaSnapshot(generatedAt: timestamp, providers: [
             ProviderSnapshot(id: "claude", name: "Claude", status: "DEMO", source: "演示数据", observedAt: timestamp - 12,
                 note: "Pro · 所有模型", windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 68, windowMinutes: 300, resetsAt: timestamp + 8040), QuotaWindow(id: "week", label: "本周", remainingPercent: 46, windowMinutes: 10080, resetsAt: timestamp + 213840)]),
-            ProviderSnapshot(id: "codex", name: "Codex", status: "DEMO", source: "演示数据", observedAt: timestamp - 8,
-                note: "ChatGPT · Codex", windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 42, windowMinutes: 300, resetsAt: timestamp + 2880), QuotaWindow(id: "week", label: "本周", remainingPercent: 72, windowMinutes: 10080, resetsAt: timestamp + 387000)]),
+            ProviderSnapshot(id: "codex", name: "ChatGPT", status: "DEMO", source: "演示数据", observedAt: timestamp - 8,
+                note: "Codex 额度 · 演示", windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 42, windowMinutes: 300, resetsAt: timestamp + 2880), QuotaWindow(id: "week", label: "本周", remainingPercent: 72, windowMinutes: 10080, resetsAt: timestamp + 387000)]),
             ProviderSnapshot(id: "agy", name: "Antigravity", status: "DEMO", source: "演示数据", observedAt: timestamp - 24,
                 note: "模型分组额度 · 组内共享，组间独立", windows: [
                     QuotaWindow(id: "gemini-5h", label: "Gemini Models · 5 小时", remainingPercent: 81, windowMinutes: 300, resetsAt: timestamp + 11940),

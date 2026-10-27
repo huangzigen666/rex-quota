@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const names = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', grok: 'Grok Bot', deepseek: 'DeepSeek' };
+const names = { claude: 'Claude', codex: 'ChatGPT', agy: 'Antigravity', grok: 'Grok Bot', deepseek: 'DeepSeek' };
 export function unavailable(id, status, note, source = '') {
   return { id, name: names[id], status, note, source, windows: [] };
 }
@@ -27,21 +27,43 @@ function windowLabel(minutes) {
 
 export function parseCodex(result, now = Date.now() / 1000) {
   const buckets = result.rateLimitsByLimitId ?? (result.rateLimits ? { [result.rateLimits.limitId ?? 'codex']: result.rateLimits } : {});
+  // The legacy single view names the account's main pool. Model-specific buckets
+  // may exist, but they must never replace it as the headline value.
+  const legacyKey = result.rateLimits?.limitId;
+  const mainKey = legacyKey && buckets[legacyKey] ? legacyKey : buckets.codex ? 'codex' : Object.keys(buckets).sort()[0];
+  const keys = Object.keys(buckets).sort((left, right) => {
+    if ((left === mainKey) !== (right === mainKey)) return left === mainKey ? -1 : 1;
+    return String(buckets[left].limitName ?? left).localeCompare(String(buckets[right].limitName ?? right));
+  });
   const windows = [];
-  for (const [bucketId, bucket] of Object.entries(buckets)) {
+  const mainWindows = [];
+  for (const bucketId of keys) {
+    const bucket = buckets[bucketId];
+    const rawName = typeof bucket.limitName === 'string' ? bucket.limitName.trim() : '';
+    // limitName is the backend's display label; limitId is an opaque fallback,
+    // never guessed into a model name.
+    const bucketName = (rawName || (bucketId === 'codex' ? 'Codex' : bucketId)).slice(0, 40);
     for (const part of ['primary', 'secondary']) {
       const w = bucket[part];
       if (!w) continue;
       const minutes = w.windowDurationMins ?? null;
       if (minutes != null && (!Number.isInteger(minutes) || minutes <= 0)) throw new Error('INVALID_WINDOW');
-      windows.push({ id: `${bucketId}:${part}`, label: windowLabel(minutes), remainingPercent: 100 - checkedPercent(w.usedPercent), windowMinutes: minutes, resetsAt: timestamp(w.resetsAt) });
+      const id = `${bucketId}:${part}`;
+      // Several pools need distinguishable labels; one pool stays compact.
+      const rowLabel = keys.length > 1 ? `${bucketName} · ${windowLabel(minutes)}` : windowLabel(minutes);
+      const value = { id, label: rowLabel, remainingPercent: 100 - checkedPercent(w.usedPercent), windowMinutes: minutes, resetsAt: timestamp(w.resetsAt) };
+      windows.push(value);
+      if (bucketId === mainKey) mainWindows.push(value);
     }
   }
   // No bucket names or positional assumptions can create a missing five-hour window.
   if (!windows.length) return unavailable('codex', 'UNSUPPORTED', '服务端未提供额度窗口', 'Codex App Server');
-  const plan = result.rateLimits?.planType;
+  // Preserve the old headline rule inside the main bucket (5h first), but never let
+  // a model-specific bucket replace it.
+  const primaryWindowID = (mainWindows.find(w => w.windowMinutes === 300) ?? mainWindows[0] ?? windows[0]).id;
+  const plan = result.rateLimits?.planType ?? buckets[mainKey]?.planType;
   return { id: 'codex', name: names.codex, status: 'LIVE', source: 'account/rateLimits/read', observedAt: now,
-    note: typeof plan === 'string' ? `ChatGPT · ${plan.slice(0, 32)}` : 'ChatGPT · 账户额度', windows };
+    note: typeof plan === 'string' ? `Codex 额度 · ${plan.slice(0, 32)}` : 'Codex 额度 · 账户额度', windows, primaryWindowID };
 }
 
 export function parseClaude(result, now = Date.now() / 1000, snapshot = false) {

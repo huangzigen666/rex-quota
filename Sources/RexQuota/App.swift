@@ -220,8 +220,13 @@ struct ProviderRow: View {
                 HStack(spacing: 11) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10).fill(tint.opacity(palette.dark ? 0.18 : 0.10))
-                        Text(provider.id == "agy" ? "a" : String(provider.name.prefix(1)))
-                            .font(.system(size: 19, weight: .semibold, design: .rounded)).foregroundStyle(tint)
+                        if provider.id == "codex" {
+                            // ChatGPT and Claude would otherwise both show "C".
+                            Image(systemName: "terminal").font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
+                        } else {
+                            Text(provider.id == "agy" ? "a" : String(provider.name.prefix(1)))
+                                .font(.system(size: 19, weight: .semibold, design: .rounded)).foregroundStyle(tint)
+                        }
                     }.frame(width: 35, height: 35)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {

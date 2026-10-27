@@ -12,7 +12,7 @@ import { parseClaude, parseCodex, parseDeepSeek, unavailable } from './providers
 
 export const PROVIDER_IDS = ['claude', 'codex', 'agy', 'grok', 'deepseek'];
 
-const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', grok: 'Grok Bot', deepseek: 'DeepSeek' };
+const NAMES = { claude: 'Claude', codex: 'ChatGPT', agy: 'Antigravity', grok: 'Grok Bot', deepseek: 'DeepSeek' };
 
 function windowLabel(minutes) {
   if (minutes === 300) return '5 小时';

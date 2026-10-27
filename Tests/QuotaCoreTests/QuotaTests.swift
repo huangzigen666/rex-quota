@@ -45,6 +45,12 @@ struct QuotaTests {
         try expect(week.primary?.windowMinutes == 10080 && week.primary?.remainingPercent == 90, "native Codex weekly-only is not 5h")
         let both = try QuotaParsing.codex(Data(#"{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":5,"windowDurationMins":10080},"secondary":{"usedPercent":80,"windowDurationMins":300}}},"rateLimits":{"primary":{"usedPercent":5,"windowDurationMins":10080}}}"#.utf8), at: now)
         try expect(both.windows.count == 2 && both.primary?.remainingPercent == 20, "no duplicate shared bucket")
+        let multi = try QuotaParsing.codex(Data(#"{"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":10,"windowDurationMins":10080}},"codex_bengalfox":{"limitId":"codex_bengalfox","limitName":"GPT-5.3-Codex-Spark","primary":{"usedPercent":90,"windowDurationMins":300}}},"rateLimits":{"limitId":"codex","primary":{"usedPercent":10,"windowDurationMins":10080}}}"#.utf8), at: now)
+        try expect(multi.windows.count == 2, "all Codex pools are kept")
+        try expect(multi.primary?.id == "codex:primary" && multi.primary?.remainingPercent == 90, "model bucket must not replace the main pool")
+        try expect(multi.windows.contains { $0.id == "codex:primary" && $0.label == "Codex · 本周" }, "main pool keeps a readable bucket name")
+        try expect(multi.windows.contains { $0.id == "codex_bengalfox:primary" && $0.label == "GPT-5.3-Codex-Spark · 5 小时" }, "model pool keeps its backend display name")
+        try expect(multi.name == "ChatGPT" && multi.note.hasPrefix("Codex 额度"), "display name and scope stay accurate")
         for invalid in ["true", "-1", "101", "\"50\""] {
             do {
                 _ = try QuotaParsing.codex(Data("{\"rateLimits\":{\"primary\":{\"usedPercent\":\(invalid)}}}".utf8), at: now)

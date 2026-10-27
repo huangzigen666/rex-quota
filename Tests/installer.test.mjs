@@ -8,8 +8,12 @@ import { createHash } from 'node:crypto';
 
 const root = resolve(import.meta.dirname, '..');
 const installer = join(root, 'scripts/install.sh');
-const archive = process.env.REXQUOTA_TEST_ARCHIVE || join(root, 'artifacts/AI-Quota-Monitor-v0.5.0-macos-universal.zip');
-const realPackage = { skip: process.platform !== 'darwin' || !existsSync(archive) ? 'Requires macOS and the verified v0.5.0 release ZIP' : false };
+// Read the pinned version instead of hard-coding it; a release bump must not
+// silently turn the real-package checks into stale-version tests.
+const installerVersion = readFileSync(installer, 'utf8').match(/local version="([^"]+)"/)?.[1];
+assert.ok(installerVersion, 'installer must pin a version');
+const archive = process.env.REXQUOTA_TEST_ARCHIVE || join(root, `artifacts/AI-Quota-Monitor-v${installerVersion}-macos-universal.zip`);
+const realPackage = { skip: process.platform !== 'darwin' || !existsSync(archive) ? `Requires macOS and the verified v${installerVersion} release ZIP` : false };
 const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 function fixture(t, mode = 'valid') {
@@ -45,7 +49,7 @@ ${mode === 'bad-hash' ? 'printf corrupted > "$out"' : '/bin/cp "$REXQUOTA_TEST_A
 
 test('help and version do not create an installation', (t) => {
   const f = fixture(t);
-  assert.equal(f.run('--version').stdout.trim(), '0.5.0');
+  assert.equal(f.run('--version').stdout.trim(), installerVersion);
   assert.match(f.run('--help').stdout, /默认：~\/Applications\/余量 AI Quota Monitor.app/);
   assert.equal(existsSync(f.destination), false);
 });
@@ -107,7 +111,7 @@ test('fresh install verifies and copies the real signed release', realPackage, (
   const f = fixture(t);
   const result = f.run();
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /已安装余量 AI Quota Monitor v0.5.0/);
+  assert.ok(result.stdout.includes(`已安装余量 AI Quota Monitor v${installerVersion}`), result.stdout);
   assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
   assert.equal(spawnSync('codesign', ['--verify', '--deep', '--strict', f.destination]).status, 0);
   f.noTemporaryFiles();
@@ -138,7 +142,7 @@ test('failed replacement restores the old app', realPackage, (t) => {
 
 test('archive mode installs a local verified package without network', realPackage, (t) => {
   const f = fixture(t);
-  const result = f.run('--archive', archive, '--sha256', digest(archive), '--expected-version', '0.5.0');
+  const result = f.run('--archive', archive, '--sha256', digest(archive), '--expected-version', installerVersion);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
   f.noTemporaryFiles();
@@ -155,7 +159,7 @@ test('archive mode rejects a wrong expected version before installing', realPack
 
 test('archive mode rejects a bad hash before installing', realPackage, (t) => {
   const f = fixture(t);
-  const result = f.run('--archive', archive, '--sha256', '0'.repeat(64), '--expected-version', '0.5.0');
+  const result = f.run('--archive', archive, '--sha256', '0'.repeat(64), '--expected-version', installerVersion);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /SHA-256 不匹配/);
   assert.equal(existsSync(f.destination), false);
@@ -168,7 +172,7 @@ test('wait-pid waits for the current process to exit before installing', realPac
   t.after(() => child.kill());
   await new Promise(resolve => setTimeout(resolve, 50));
   const started = Date.now();
-  const result = f.run('--archive', archive, '--sha256', digest(archive), '--expected-version', '0.5.0', '--wait-pid', String(child.pid));
+  const result = f.run('--archive', archive, '--sha256', digest(archive), '--expected-version', installerVersion, '--wait-pid', String(child.pid));
   const elapsed = Date.now() - started;
   await new Promise(resolve => child.once('exit', resolve));
   assert.equal(result.status, 0, result.stderr);

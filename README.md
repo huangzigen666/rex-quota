@@ -1,6 +1,8 @@
 # 余量 AI Quota Monitor
 
-AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for Codex, Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
+AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for ChatGPT (Codex), Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
+
+v0.5.2 将「Codex」显示名改为「ChatGPT」（内部 id 仍为 `codex`），并在多额度池账户中按 `limitName`/`limitId` 列出全部窗口；主环固定取 `codex` 主池，模型专属桶不再抢占主数值。当前账户仍只有周额度，没有 300 分钟窗口。详见[ChatGPT 显示名与多额度池](docs/STAGE-16-CHATGPT-QUOTA-POOLS.md)。
 
 v0.5.0 在「余量 · 设置」中加入「登录时自动启动」和「自动更新」。自动更新会从 huanghao.ink 清单检查、下载并校验同 TeamIdentifier 的签名包，在退出余量时安装，不在工作时强制重启。0.4.9 没有更新器，需手动安装 0.5.0 一次；之后由应用内更新器接管。详见[登录启动与自动更新](docs/STAGE-15-LAUNCH-AND-UPDATES.md)。
 
@@ -23,7 +25,7 @@ v0.4.2 修复 Gemini 4 Argon 等独立模型分组额度在显示上被健康 5h
 
 v0.4.1 修复定时读取时的钥匙串密码弹窗：同时禁止传统 macOS 钥匙串交互与查询认证 UI，读取/保存串行化，读取后恢复进程原有交互状态。权限不足或钥匙串锁定时直接跳过，保留旧值并标旧，其他来源继续刷新；不会自动解锁、扩大权限或将密码保存到文件。显式点击保存已有密钥仍属于用户操作。原生 CLI 子进程使用各自认证机制，此修复不改变其权限；验证边界见 `docs/KEYCHAIN-SILENT-READ.md`。
 
-原生 macOS 菜单栏额度工具。v0.4 增加透明毛玻璃、左右贴边收起、低额度提醒及顶部菜单栏横排；浅色图标、圆环与文字加深，深色沿用原效果。保留 v0.3 的原生读取、自动刷新、失败退避、旧值保留和连接设置。当前真实通路为 Codex、Antigravity、DeepSeek；Claude 登录与 Grok Bot 自动来源仍有缺口，不宣称五家全部实时可用。
+原生 macOS 菜单栏额度工具。v0.4 增加透明毛玻璃、左右贴边收起、低额度提醒及顶部菜单栏横排；浅色图标、圆环与文字加深，深色沿用原效果。保留 v0.3 的原生读取、自动刷新、失败退避、旧值保留和连接设置。当前真实通路为 ChatGPT（Codex）、Antigravity、DeepSeek；Claude 登录与 Grok Bot 自动来源仍有缺口，不宣称五家全部实时可用。
 
 视觉沿用 0.2：88 pt 窄竖条、图标外围圆环、按需详情与短动效。用户已确认方向；Antigravity 使用全称及官方彩色标识，Grok Bot 使用其原应用机器人头像。来源见 `docs/ASSETS.md`；阶段证据见 `docs/STAGE-03-RUNTIME.md`。
 
@@ -71,7 +73,7 @@ DeepSeek 详情里的「去开放平台充值」按钮打开官方 `https://plat
 | 服务 | 实际状态 | 限制 |
 |---|---|---|
 | Claude | 当前 CLI `auth status` 返回 `loggedIn=false`；原生读取显示需登录 | 不据此判断网页或其他配置的全部账号；未代登录、刷新令牌 |
-| Codex | 官方 `account/rateLimits/read` 成功 | 当前响应只有周额度，没有 300 分钟窗口 |
+| ChatGPT（Codex） | 官方 `account/rateLimits/read` 成功 | 当前响应只有 `codex` 桶的周额度，没有 300 分钟窗口；多桶时详情按 `limitName`/`limitId` 全部列出，主环固定在 `codex` 主池 |
 | Antigravity | 原生只读 `/usage` 成功，`num_turns=0`；1.4.1 起响应包含 Gemini Models、Claude and GPT models、Gemini 4 Argon 三个分组 | 按分组展示、组内共享、组间独立；Gemini 4 Argon 是独立周额度；停用桶不作可用额度；独立分组低于阈值会显示琥珀点；未确认信任、未改配置 |
 | Grok Bot | 阶段 01 人工快照曾确认试用用完；本版自动来源未验证 | 本版不冒用旧快照为实时值；未读取聊天或浏览器凭据 |
 | DeepSeek | 原生 `GET /user/balance` 成功 | 余额不是五小时额度；Finder 启动需要本机钥匙串中已有密钥（连接设置或 `--import-deepseek-key-from-file` 显式导入），缺失时保留旧值并标旧 |

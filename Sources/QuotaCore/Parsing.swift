@@ -17,7 +17,7 @@ public enum QuotaFailure: Error, Sendable, Equatable {
 }
 
 public enum QuotaParsing {
-    public static let names = ["claude": "Claude", "codex": "Codex", "agy": "Antigravity", "grok": "Grok Bot", "deepseek": "DeepSeek"]
+    public static let names = ["claude": "Claude", "codex": "ChatGPT", "agy": "Antigravity", "grok": "Grok Bot", "deepseek": "DeepSeek"]
     public static func unavailable(_ id: String, status: String, note: String, source: String = "") -> ProviderSnapshot {
         ProviderSnapshot(id: id, name: names[id] ?? id, status: status, source: source, note: note)
     }
@@ -55,19 +55,44 @@ public enum QuotaParsing {
         let result = try object(data)
         let single = result["rateLimits"] as? [String: Any]
         let buckets = result["rateLimitsByLimitId"] as? [String: Any] ?? single.map { [($0["limitId"] as? String ?? "codex"): $0] } ?? [:]
+        // The legacy single view names the account's main pool. Model-specific
+        // buckets may exist, but they must never replace it as the headline value.
+        let legacyKey = single?["limitId"] as? String
+        let mainKey: String? = legacyKey.flatMap { buckets[$0] != nil ? $0 : nil }
+            ?? (buckets["codex"] != nil ? "codex" : buckets.keys.sorted().first)
+        let keys = buckets.keys.sorted { left, right in
+            if (left == mainKey) != (right == mainKey) { return left == mainKey }
+            let leftName = (buckets[left] as? [String: Any])?["limitName"] as? String
+            let rightName = (buckets[right] as? [String: Any])?["limitName"] as? String
+            return (leftName ?? left) < (rightName ?? right)
+        }
         var windows: [QuotaWindow] = []
-        for key in buckets.keys.sorted() {
+        var mainWindows: [QuotaWindow] = []
+        for key in keys {
             guard let bucket = buckets[key] as? [String: Any] else { throw QuotaFailure.invalidResponse }
+            let rawName = (bucket["limitName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            // limitName is the backend's display label; limitId is an opaque fallback,
+            // never guessed into a model name.
+            let bucketName = String(((rawName?.isEmpty == false ? rawName : nil) ?? (key == "codex" ? "Codex" : key)).prefix(40))
             for part in ["primary", "secondary"] {
                 guard let raw = bucket[part], !(raw is NSNull) else { continue }
                 guard let window = raw as? [String: Any] else { throw QuotaFailure.invalidResponse }
                 let minutes = try duration(window["windowDurationMins"])
-                windows.append(QuotaWindow(id: "\(key):\(part)", label: label(minutes), remainingPercent: 100 - (try percent(window["usedPercent"])), windowMinutes: minutes, resetsAt: try epoch(window["resetsAt"])))
+                let id = "\(key):\(part)"
+                // Several pools need distinguishable labels; one pool stays compact.
+                let rowLabel = buckets.count > 1 ? bucketName + " · " + label(minutes) : label(minutes)
+                let value = QuotaWindow(id: id, label: rowLabel, remainingPercent: 100 - (try percent(window["usedPercent"])), windowMinutes: minutes, resetsAt: try epoch(window["resetsAt"]))
+                windows.append(value)
+                if key == mainKey { mainWindows.append(value) }
             }
         }
         guard !windows.isEmpty else { return unavailable("codex", status: "UNSUPPORTED", note: "服务端未提供额度窗口", source: "Codex App Server") }
-        return ProviderSnapshot(id: "codex", name: "Codex", status: "LIVE", source: "account/rateLimits/read", observedAt: now.timeIntervalSince1970,
-            note: "ChatGPT · " + String((single?["planType"] as? String ?? "账户额度").prefix(32)), windows: windows)
+        // Preserve the old headline rule inside the main bucket (5h first), but never
+        // let a model-specific bucket replace it.
+        let primaryWindowID = mainWindows.first(where: { $0.windowMinutes == 300 })?.id ?? mainWindows.first?.id ?? windows.first?.id
+        let plan = (single?["planType"] as? String) ?? mainKey.flatMap { (buckets[$0] as? [String: Any])?["planType"] as? String }
+        return ProviderSnapshot(id: "codex", name: "ChatGPT", status: "LIVE", source: "account/rateLimits/read", observedAt: now.timeIntervalSince1970,
+            note: "Codex 额度 · " + String((plan ?? "账户额度").prefix(32)), windows: windows, primaryWindowID: primaryWindowID)
     }
     public static func claude(_ data: Data, at now: Date = Date(), relay: Bool = false) throws -> ProviderSnapshot {
         let object = try object(data); let result = object["rate_limits"] as? [String: Any] ?? object

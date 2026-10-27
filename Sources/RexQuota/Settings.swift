@@ -78,7 +78,7 @@ struct AppSettings: View {
                     TextField("留空使用系统网络 · http://127.0.0.1:7892", text: $proxy).textFieldStyle(.roundedBorder)
                 }
                 HStack {
-                    Text(store.settingsMessage ?? "Claude / Codex / Antigravity 复用本机现有登录，应用不代替你登录。")
+                    Text(store.settingsMessage ?? "Claude / ChatGPT（Codex）/ Antigravity 复用本机现有登录，应用不代替你登录。")
                         .font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("保存并刷新") { store.saveConnection(key: key, proxy: proxy); key = "" }.buttonStyle(.borderedProminent).tint(palette.accent)
