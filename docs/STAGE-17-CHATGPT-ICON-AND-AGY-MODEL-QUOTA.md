@@ -45,3 +45,10 @@
 3. Node 跨平台测试全部 PASS。
 4. Universal（arm64 + x86_64）构建与 11 项原生控件测试全部 PASS。
 5. 部署到 `/Applications/余量 AI Quota Monitor.app` 后实测启动正常，`snapshot.json` 正确反映当前选中的 `Gemini 3.8 Flash (High)` 与对应的 `gemini-5h` 主池。
+
+## 线上读回（2026-11-02）
+
+- 网站提交 `b820040` 推送后 Vercel 自动部署完成（Ready）；`https://www.huanghao.ink/tools/` 显示 v0.5.3、SHA-256 `0767eb9fba46c97bef2aa28f9871ba99186b34c5b03c833670f802911ebcc0da` 与最新特性文案。
+- `https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json`：version `0.5.3`、build `16`、size `3199267`、sha256 与本地一致。
+- `https://www.huanghao.ink/install-rexquota.sh` 与仓库 `scripts/install.sh` 字节一致，pin 为 `0.5.3` / `0767eb9f…`。
+- `REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs`：18/18 全部通过，真实公网 HTTPS 下载与隔离安装校验通过。
