@@ -162,6 +162,25 @@ struct QuotaTests {
         try expect(argon?.remainingPercent == 0 && argon?.windowMinutes == 10080, "Argon fraction is remaining allowance, not usage")
         try expect(argon?.resetsAt == ISO8601DateFormatter().date(from: "2030-01-03T00:00:00Z")?.timeIntervalSince1970, "Argon reset time preserved")
         try expect(agy.note.contains("组内共享，组间独立"), "note does not claim one shared pool across independent groups")
+
+        // Test currentModel selection and dynamic switching
+        let claudeAgy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now, currentModel: "Claude Sonnet 5.5 (High)")
+        try expect(claudeAgy.primary?.id == "3p-weekly", "Claude model switches primary ring to 3p-weekly")
+        try expect(claudeAgy.note.contains("Claude Sonnet 5.5"), "note identifies active Claude model")
+
+        let argonAgy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now, currentModel: "gemini-4-argon-high")
+        try expect(argonAgy.primary?.id == "gemini-argon-wtu-weekly", "Argon model switches primary ring to argon bucket")
+
+        let flashAgy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now, currentModel: "Gemini 3.8 Flash (High)")
+        try expect(flashAgy.primary?.id == "gemini-5h", "Flash model selects 5h gemini bucket")
+
+        var dynamic = agy
+        dynamic.updateAntigravityModel("claude-opus-5-5-high")
+        try expect(dynamic.primary?.id == "3p-weekly", "in-memory switch to Claude takes effect immediately")
+        dynamic.updateAntigravityModel("Gemini 4 Argon")
+        try expect(dynamic.primary?.id == "gemini-argon-wtu-weekly", "in-memory switch to Argon takes effect immediately")
+        dynamic.updateAntigravityModel("gemini-3.8-flash-low")
+        try expect(dynamic.primary?.id == "gemini-5h", "in-memory switch back to Gemini takes effect immediately")
     }
     func testIndependentBucketRaisesLowQuota() throws {
         let provider = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "fixture", observedAt: 990,

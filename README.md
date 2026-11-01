@@ -2,6 +2,8 @@
 
 AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for ChatGPT (Codex), Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
 
+v0.5.3 更新 ChatGPT 为官方正版旋涡标志（支持桌面彩色品牌标与菜单栏自适应单色模板图），并支持 Antigravity（AGY）按当前使用模型自动选择额度分组（Gemini / Claude & GPT / Argon）与模型切换时的秒级即时联动切换。详见[ChatGPT 图标更新与 Antigravity 模型额度联动](docs/STAGE-17-CHATGPT-ICON-AND-AGY-MODEL-QUOTA.md)。
+
 v0.5.2 将「Codex」显示名改为「ChatGPT」（内部 id 仍为 `codex`），并在多额度池账户中按 `limitName`/`limitId` 列出全部窗口；主环固定取 `codex` 主池，模型专属桶不再抢占主数值。当前账户仍只有周额度，没有 300 分钟窗口。详见[ChatGPT 显示名与多额度池](docs/STAGE-16-CHATGPT-QUOTA-POOLS.md)。
 
 v0.5.0 在「余量 · 设置」中加入「登录时自动启动」和「自动更新」。自动更新会从 huanghao.ink 清单检查、下载并校验同 TeamIdentifier 的签名包，在退出余量时安装，不在工作时强制重启。0.4.9 没有更新器，需手动安装 0.5.0 一次；之后由应用内更新器接管。详见[登录启动与自动更新](docs/STAGE-15-LAUNCH-AND-UPDATES.md)。

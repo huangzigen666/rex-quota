@@ -5,15 +5,24 @@ import UniformTypeIdentifiers
 import QuotaCore
 
 @MainActor
-private enum OfficialAssets {
+enum OfficialAssets {
     // Original brand artwork, never recolored/template-rendered.
     static let antigravity = load("antigravity-logo")
     static let grok = load("grok-bot-icon")
+    static let chatgpt = load("chatgpt-logo")
+    static let chatgptTemplate = loadTemplate("chatgpt-template")
     private static func load(_ name: String) -> NSImage? {
         let url = Bundle.main.url(forResource: name, withExtension: "png")
             ?? Bundle.module.url(forResource: name, withExtension: "png")
         guard let url, let image = NSImage(contentsOf: url) else { return nil }
         image.isTemplate = false
+        return image
+    }
+    private static func loadTemplate(_ name: String) -> NSImage? {
+        let url = Bundle.main.url(forResource: name, withExtension: "png")
+            ?? Bundle.module.url(forResource: name, withExtension: "png")
+        guard let url, let image = NSImage(contentsOf: url) else { return nil }
+        image.isTemplate = true
         return image
     }
 }
@@ -62,7 +71,9 @@ struct AgentGlyph: View {
                     context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
                 }
             case "codex":
-                Image(systemName: "terminal").font(.system(size: 19, weight: .medium))
+                if let image = OfficialAssets.chatgpt {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                } else { Color.clear.help("ChatGPT 官方图标资源缺失") }
             case "agy":
                 if let image = OfficialAssets.antigravity {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit()

@@ -60,6 +60,26 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         if now.timeIntervalSince1970 - observedAt > 120 { return "STALE" }
         return status
     }
+    public mutating func updateAntigravityModel(_ modelName: String) {
+        guard id == "agy", !windows.isEmpty else { return }
+        let model = modelName.lowercased()
+        var targetID: String? = nil
+
+        if model.contains("argon") {
+            targetID = windows.first(where: { $0.id.contains("argon") || $0.label.contains("Argon") })?.id
+        } else if model.contains("claude") || model.contains("sonnet") || model.contains("opus") || model.contains("haiku") || model.contains("gpt") || model.contains("3p") {
+            targetID = windows.first(where: { ($0.id.contains("3p") || $0.label.contains("Claude") || $0.label.contains("GPT")) && $0.windowMinutes == 300 })?.id
+                ?? windows.first(where: { $0.id.contains("3p") || $0.label.contains("Claude") || $0.label.contains("GPT") })?.id
+        } else if (model.contains("gemini") || model.contains("flash") || model.contains("pro")) && !model.contains("argon") {
+            targetID = windows.first(where: { ($0.id.contains("gemini") || $0.label.contains("Gemini")) && !$0.id.contains("argon") && !$0.label.contains("Argon") && $0.windowMinutes == 300 })?.id
+                ?? windows.first(where: { ($0.id.contains("gemini") || $0.label.contains("Gemini")) && !$0.id.contains("argon") && !$0.label.contains("Argon") })?.id
+        }
+
+        if let targetID {
+            self.primaryWindowID = targetID
+            self.note = "当前模型：\(modelName) · 组内共享，组间独立"
+        }
+    }
 }
 
 public struct RefreshLedger: Sendable {
@@ -67,6 +87,13 @@ public struct RefreshLedger: Sendable {
     public private(set) var failures: [String: Int] = [:]
     public private(set) var due: [String: Double] = [:]
     public init(providers: [ProviderSnapshot] = QuotaSnapshot.disconnected.providers) { self.providers = providers }
+    public mutating func updateAntigravityModel(_ modelName: String) {
+        guard let index = providers.firstIndex(where: { $0.id == "agy" }) else { return }
+        providers[index].updateAntigravityModel(modelName)
+    }
+    public mutating func markDue(_ id: String, at now: Date) {
+        due[id] = now.timeIntervalSince1970
+    }
     public mutating func accept(_ incoming: ProviderSnapshot, at now: Date) {
         guard let index = providers.firstIndex(where: { $0.id == incoming.id }) else { return }
         let valid = (incoming.status == "LIVE" || incoming.status == "SNAPSHOT") && incoming.observedAt != nil

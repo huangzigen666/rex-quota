@@ -322,8 +322,11 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
     private func menuGlyph(_ id: String) -> NSImage? {
         // The desktop retains original artwork. Menu-bar marks are intentionally monochrome
         // system-size symbols, matching the neighbouring macOS status items.
-        if ["agy", "grok", "options", "codex"].contains(id) {
-            let symbol = ["agy": "triangle", "grok": "g.circle", "options": "ellipsis", "codex": "terminal"][id]!
+        if id == "codex", let template = OfficialAssets.chatgptTemplate {
+            return template
+        }
+        if ["agy", "grok", "options"].contains(id) {
+            let symbol = ["agy": "triangle", "grok": "g.circle", "options": "ellipsis"][id]!
             let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
             image?.isTemplate = true

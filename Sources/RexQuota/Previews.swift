@@ -89,7 +89,6 @@ private struct PreviewMenuBarIcon: View {
             switch id {
             case "agy": Image(systemName: "triangle")
             case "grok": Image(systemName: "g.circle")
-            case "codex": Image(systemName: "terminal")
             case "options": Image(systemName: "ellipsis")
             default:
                 AgentGlyph(id: id, color: color)

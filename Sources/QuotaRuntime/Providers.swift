@@ -152,8 +152,9 @@ public struct ProviderClient: Sendable {
                 }
                 var env = environment; env["PATH"] = directory.path + ":" + (env["PATH"] ?? "")
                 env["BROWSER"] = directory.appendingPathComponent("browser-guard").path
+                let currentModel = AntigravityEnvironment.detectCurrentModel(environment: environment)
                 let raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: env, timeout: 40)
-                return try QuotaParsing.agyCommand(raw)
+                return try QuotaParsing.agyCommand(raw, currentModel: currentModel)
             case "deepseek":
                 let saved = Credentials.read(service: Credentials.service, account: "api-key").flatMap { String(data: $0, encoding: .utf8) }
                 guard let key = saved ?? environment["DEEPSEEK_API_KEY"], !key.isEmpty else {
@@ -216,5 +217,28 @@ public struct ProviderClient: Sendable {
             return data
         } catch let error as QuotaFailure { throw error }
         catch { throw Task.isCancelled ? QuotaFailure.cancelled : .network }
+    }
+}
+
+public enum AntigravityEnvironment: Sendable {
+    public static func detectCurrentModel(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        if let env = environment["ANTIGRAVITY_MODEL"] ?? environment["AGY_MODEL"] ?? environment["GEMINI_MODEL"], !env.isEmpty {
+            let trimmed = env.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let cliSettings = home.appendingPathComponent(".gemini/antigravity-cli/settings.json")
+        if let model = readModel(from: cliSettings) { return model }
+        let geminiSettings = home.appendingPathComponent(".gemini/settings.json")
+        if let model = readModel(from: geminiSettings) { return model }
+        return nil
+    }
+
+    private static func readModel(from file: URL) -> String? {
+        guard let data = try? Data(contentsOf: file), data.count <= 2 * 1024 * 1024 else { return nil }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let model = json["model"] as? String else { return nil }
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

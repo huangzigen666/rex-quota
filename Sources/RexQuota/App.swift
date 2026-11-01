@@ -43,6 +43,25 @@ final class QuotaStore: ObservableObject {
             automaticUpdates = prefs.automaticUpdates ?? true
         }
         load()
+        checkAntigravityModelChange()
+    }
+    private var lastKnownAntigravityModel: String? = nil
+
+    private func checkAntigravityModelChange() {
+        guard let current = AntigravityEnvironment.detectCurrentModel() else { return }
+        if lastKnownAntigravityModel == nil {
+            lastKnownAntigravityModel = current
+            ledger.updateAntigravityModel(current)
+            snapshot = QuotaSnapshot(providers: ledger.providers)
+            return
+        }
+        if current != lastKnownAntigravityModel {
+            lastKnownAntigravityModel = current
+            ledger.updateAntigravityModel(current)
+            snapshot = QuotaSnapshot(providers: ledger.providers)
+            saveSnapshot()
+            ledger.markDue("agy", at: Date())
+        }
     }
     func load() {
         guard FileManager.default.fileExists(atPath: snapshotURL.path) else { return }
@@ -80,6 +99,7 @@ final class QuotaStore: ObservableObject {
         scheduler = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                self.checkAntigravityModelChange()
                 self.begin(ids: self.ledger.ready(at: Date()))
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
@@ -222,7 +242,11 @@ struct ProviderRow: View {
                         RoundedRectangle(cornerRadius: 10).fill(tint.opacity(palette.dark ? 0.18 : 0.10))
                         if provider.id == "codex" {
                             // ChatGPT and Claude would otherwise both show "C".
-                            Image(systemName: "terminal").font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
+                            if let image = OfficialAssets.chatgpt {
+                                Image(nsImage: image).resizable().interpolation(.high).scaledToFit().frame(width: 22, height: 22)
+                            } else {
+                                AgentGlyph(id: "codex", color: tint).frame(width: 20, height: 20)
+                            }
                         } else {
                             Text(provider.id == "agy" ? "a" : String(provider.name.prefix(1)))
                                 .font(.system(size: 19, weight: .semibold, design: .rounded)).foregroundStyle(tint)
