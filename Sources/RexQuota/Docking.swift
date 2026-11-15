@@ -116,6 +116,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
     // scene-level openWindow action cannot be relied on there. AppKit owns the
     // connection window so the DeepSeek key is always reachable from the rail.
     func showSettings(store: QuotaStore? = nil) {
+        guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         if let store { self.store = store }
         guard let store else { return }
         if let window = settingsWindow {
@@ -338,6 +339,29 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
         return image
     }
 
+    var offlineVerificationWindow: NSWindow? {
+        guard ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return nil }
+        return window
+    }
+    func offlineVerificationMenu() -> NSButton? {
+        guard ProcessInfo.processInfo.arguments.contains("--offline-agy"), ProcessInfo.processInfo.arguments.contains("--verify-agy-ui") else { return nil }
+        installMenuStrip()
+        let buttons = statusItem?.button?.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton } ?? []
+        guard let index = QuotaSnapshot.disconnected.providers.firstIndex(where: { $0.id == "agy" }), buttons.indices.contains(index) else {
+            print("OFFLINE_MENU_DIAGNOSTIC item=\(statusItem != nil) parent=\(statusItem?.button != nil) descendants=\(buttons.count)")
+            return nil
+        }
+        return buttons[index]
+    }
+    var offlineVerificationMenuWindow: NSWindow? {
+        guard ProcessInfo.processInfo.arguments.contains("--offline-agy"), popover.isShown else { return nil }
+        return popover.contentViewController?.view.window
+    }
+    func closeOfflineVerificationMenu() {
+        guard ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
+        popover.close()
+        removeMenuStrip()
+    }
     private func openMenuDetail(id: String, button: NSButton) {
         guard let store else { return }
         if popover.isShown { popover.close(); return }
@@ -408,7 +432,7 @@ struct MenuProviderDetails: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
             if let provider = store.displaySnapshot.providers.first(where: { $0.id == id }) {
-                RailDetails(provider: provider, now: context.date, palette: Palette(dark: dark))
+                RailDetails(provider: provider, now: ProcessInfo.processInfo.arguments.contains("--offline-agy") ? store.offlineUIClock ?? context.date : context.date, palette: Palette(dark: dark))
             }
         }
     }

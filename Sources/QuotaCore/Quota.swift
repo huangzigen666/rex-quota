@@ -6,12 +6,17 @@ public struct QuotaWindow: Codable, Identifiable, Sendable, Equatable {
     public var remainingPercent: Double?
     public var windowMinutes: Int?
     public var resetsAt: Double?
-    public init(id: String, label: String, remainingPercent: Double? = nil, windowMinutes: Int? = nil, resetsAt: Double? = nil) {
+    public var disabled: Bool?
+    public var rawPeriod: String?
+    public var bucketID: String?
+    public init(id: String, label: String, remainingPercent: Double? = nil, windowMinutes: Int? = nil, resetsAt: Double? = nil,
+                disabled: Bool? = nil, rawPeriod: String? = nil, bucketID: String? = nil) {
         self.id = id; self.label = label; self.remainingPercent = remainingPercent
         self.windowMinutes = windowMinutes; self.resetsAt = resetsAt
+        self.disabled = disabled; self.rawPeriod = rawPeriod; self.bucketID = bucketID
     }
     public func usableRemaining(at now: Date) -> Double? {
-        guard let value = remainingPercent, value.isFinite, (0...100).contains(value) else { return nil }
+        guard disabled != true, let value = remainingPercent, value.isFinite, (0...100).contains(value) else { return nil }
         if let resetsAt, resetsAt <= now.timeIntervalSince1970 { return nil }
         return value
     }
@@ -32,19 +37,30 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var currency: String?
     // A failed refresh must not make the previous observation look current.
     public var refreshIssue: String?
+    public var agyModel: String?
+    public var agyObservation: Bool?
+    public var agyIssues: [String]?
+    public var agySummary: String {
+        let model = agyModel.map { "配置模型：\($0) · " } ?? ""
+        return model + "未确认对应额度 · 权限未确认 · 账户未核验"
+    }
     public init(id: String, name: String, status: String, source: String, observedAt: Double? = nil, note: String = "", windows: [QuotaWindow] = [], primaryWindowID: String? = nil, balance: String? = nil, currency: String? = nil) {
         self.id = id; self.name = name; self.status = status; self.source = source; self.observedAt = observedAt
         self.note = note; self.windows = windows; self.primaryWindowID = primaryWindowID
         self.balance = balance; self.currency = currency
     }
     public var primary: QuotaWindow? {
+        // Current AGY sources do not establish exact model bindings or complete constraints.
+        if id == "agy" { return nil }
         if let primaryWindowID, let match = windows.first(where: { $0.id == primaryWindowID }) { return match }
         return windows.first(where: { $0.windowMinutes == 300 }) ?? windows.first
     }
     // An independent bucket (for example Gemini 4 Argon's separate weekly quota)
     // must be able to raise a low-quota signal even when the primary 5h pool is healthy.
     public func lowWindows(at now: Date, threshold: Double = LowQuota.threshold) -> [QuotaWindow] {
-        windows.filter { window in
+        // Quota presence is not evidence of access, applicability or shared-resource identity.
+        guard id != "agy" else { return [] }
+        return windows.filter { window in
             guard let value = window.usableRemaining(at: now) else { return false }
             return value < threshold
         }
@@ -54,31 +70,19 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     }
     public func freshness(at now: Date) -> String {
         guard status == "LIVE" || status == "SNAPSHOT", let observedAt else { return status }
+        if id == "agy", windows.contains(where: { $0.disabled != true && ($0.resetsAt.map { $0 <= now.timeIntervalSince1970 } ?? false) }) { return "RESET_PENDING" }
         if let window = primary, let reset = window.resetsAt, reset <= now.timeIntervalSince1970 { return "RESET_PENDING" }
         if refreshIssue != nil { return "STALE" }
         if observedAt > now.timeIntervalSince1970 + 5 { return "STALE" }
         if now.timeIntervalSince1970 - observedAt > 120 { return "STALE" }
         return status
     }
-    public mutating func updateAntigravityModel(_ modelName: String) {
-        guard id == "agy", !windows.isEmpty else { return }
-        let model = modelName.lowercased()
-        var targetID: String? = nil
-
-        if model.contains("argon") {
-            targetID = windows.first(where: { $0.id.contains("argon") || $0.label.contains("Argon") })?.id
-        } else if model.contains("claude") || model.contains("sonnet") || model.contains("opus") || model.contains("haiku") || model.contains("gpt") || model.contains("3p") {
-            targetID = windows.first(where: { ($0.id.contains("3p") || $0.label.contains("Claude") || $0.label.contains("GPT")) && $0.windowMinutes == 300 })?.id
-                ?? windows.first(where: { $0.id.contains("3p") || $0.label.contains("Claude") || $0.label.contains("GPT") })?.id
-        } else if (model.contains("gemini") || model.contains("flash") || model.contains("pro")) && !model.contains("argon") {
-            targetID = windows.first(where: { ($0.id.contains("gemini") || $0.label.contains("Gemini")) && !$0.id.contains("argon") && !$0.label.contains("Argon") && $0.windowMinutes == 300 })?.id
-                ?? windows.first(where: { ($0.id.contains("gemini") || $0.label.contains("Gemini")) && !$0.id.contains("argon") && !$0.label.contains("Argon") })?.id
-        }
-
-        if let targetID {
-            self.primaryWindowID = targetID
-            self.note = "当前模型：\(modelName) · 组内共享，组间独立"
-        }
+    public mutating func updateAntigravityModel(_ modelName: String?) {
+        guard id == "agy" else { return }
+        let trimmed = modelName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        agyModel = trimmed.flatMap { $0.isEmpty ? nil : $0 }
+        primaryWindowID = nil
+        note = agySummary
     }
 }
 
@@ -86,24 +90,38 @@ public struct RefreshLedger: Sendable {
     public private(set) var providers: [ProviderSnapshot]
     public private(set) var failures: [String: Int] = [:]
     public private(set) var due: [String: Double] = [:]
-    public init(providers: [ProviderSnapshot] = QuotaSnapshot.disconnected.providers) { self.providers = providers }
-    public mutating func updateAntigravityModel(_ modelName: String) {
+    private var agyModel: String?
+    public init(providers: [ProviderSnapshot] = QuotaSnapshot.disconnected.providers) {
+        self.providers = providers.map { $0.id == "agy" ? QuotaSnapshot.disconnected.providers[2] : $0 }
+    }
+    public mutating func updateAntigravityModel(_ modelName: String?) {
+        agyModel = modelName
         guard let index = providers.firstIndex(where: { $0.id == "agy" }) else { return }
         providers[index].updateAntigravityModel(modelName)
     }
     public mutating func markDue(_ id: String, at now: Date) {
         due[id] = now.timeIntervalSince1970
     }
-    public mutating func accept(_ incoming: ProviderSnapshot, at now: Date) {
+    public mutating func accept(_ value: ProviderSnapshot, at now: Date) {
+        var incoming = value
+        if incoming.id == "agy" {
+            if let observed = incoming.observedAt, !observed.isFinite || observed <= 0 || now.timeIntervalSince1970 - observed > 120 {
+                incoming = QuotaParsing.unavailable("agy", status: "ERROR", note: "额度观察已过期，未采用旧额度", source: incoming.source)
+            }
+            incoming.updateAntigravityModel(agyModel)
+        }
         guard let index = providers.firstIndex(where: { $0.id == incoming.id }) else { return }
         let valid = (incoming.status == "LIVE" || incoming.status == "SNAPSHOT") && incoming.observedAt != nil
-            && incoming.observedAt! <= now.timeIntervalSince1970 + 5 && (!incoming.windows.isEmpty || incoming.balance != nil)
+            && incoming.observedAt! <= now.timeIntervalSince1970 + 5 && (!incoming.windows.isEmpty || incoming.balance != nil || (incoming.id == "agy" && incoming.agyObservation == true))
         if valid {
             // Re-reading an older relay must never roll back a newer observation.
             if let oldTime = providers[index].observedAt, let newTime = incoming.observedAt, newTime < oldTime { return }
             providers[index] = incoming; failures[incoming.id] = 0
             var delay: Double = incoming.id == "deepseek" ? 120 : 60
-            if let reset = incoming.primary?.resetsAt, reset > now.timeIntervalSince1970 {
+            let reset = incoming.id == "agy"
+                ? incoming.windows.filter { $0.disabled != true }.compactMap(\.resetsAt).filter { $0 > now.timeIntervalSince1970 }.min()
+                : incoming.primary?.resetsAt
+            if let reset, reset > now.timeIntervalSince1970 {
                 delay = min(delay, max(5, reset - now.timeIntervalSince1970 + 1))
             }
             due[incoming.id] = now.timeIntervalSince1970 + delay
@@ -113,7 +131,10 @@ public struct RefreshLedger: Sendable {
             let delay = ["NEEDS_AUTH", "BLOCKED_INPUT", "UNSUPPORTED", "BLOCKED_PERMISSION"].contains(incoming.status)
                 ? 600.0 : min(600, 60 * pow(2, Double(count - 1)))
             due[incoming.id] = now.timeIntervalSince1970 + delay
-            if providers[index].observedAt != nil, providers[index].status == "LIVE" || providers[index].status == "SNAPSHOT" {
+            if incoming.id == "agy" {
+                // No account identity: failure must not refill values from a previous observation.
+                providers[index] = incoming
+            } else if providers[index].observedAt != nil, providers[index].status == "LIVE" || providers[index].status == "SNAPSHOT" {
                 providers[index].refreshIssue = incoming.note.isEmpty ? "本次读取失败" : incoming.note
             } else { providers[index] = incoming }
         }

@@ -178,6 +178,7 @@ struct RailDetails: View {
         }
     }
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 12) {
                 QuotaRing(provider: provider, now: now, palette: palette, diameter: 48)
@@ -214,7 +215,7 @@ struct RailDetails: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.note)
+                Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.id == "agy" ? provider.agySummary : provider.note)
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -245,9 +246,13 @@ struct RailDetails: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }.foregroundStyle(palette.low)
             }
+            if provider.id == "agy", provider.agyObservation == true, provider.windows.isEmpty, provider.agyIssues?.isEmpty != false {
+                Text("本次没有额度明细")
+                    .font(.system(size: 11)).foregroundStyle(palette.secondary)
+            }
             if !secondaryWindows.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("其他额度池").font(.system(size: 9, weight: .semibold)).tracking(1.2)
+                    Text(provider.id == "agy" ? "本次额度明细（不代表模型权限）" : "其他额度池").font(.system(size: 9, weight: .semibold)).tracking(1.2)
                         .foregroundStyle(palette.secondary)
                     ForEach(secondaryWindows) { window in
                         let remaining = window.usableRemaining(at: now)
@@ -259,12 +264,13 @@ struct RailDetails: View {
                                     .foregroundStyle(low ? palette.low : palette.ink.opacity(0.88))
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 6)
-                                Text(QuotaFormatting.percent(remaining))
+                                Text(window.disabled == true ? "停用" : QuotaFormatting.percent(remaining))
                                     .font(.system(size: 12, weight: .medium)).monospacedDigit()
                                     .foregroundStyle(low ? palette.low : palette.ink)
                             }
-                            Text(QuotaFormatting.resetDescription(window.resetsAt, now: now))
+                            Text(window.disabled == true ? "窗口停用，含义未确认 · 原始数值 " + QuotaFormatting.percent(window.remainingPercent) : QuotaFormatting.resetDescription(window.resetsAt, now: now))
                                 .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -273,6 +279,11 @@ struct RailDetails: View {
             }
             if !provider.note.isEmpty, provider.primary != nil {
                 Text(provider.note).font(.system(size: 11)).foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if provider.id == "agy", let issues = provider.agyIssues, !issues.isEmpty {
+                Text("部分记录无效：" + issues.joined(separator: "；"))
+                    .font(.system(size: 10)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Rectangle().fill(palette.border).frame(height: 1)
@@ -285,6 +296,8 @@ struct RailDetails: View {
                 if let issue = provider.refreshIssue { Text(issue).foregroundStyle(palette.low) }
             }.font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 286).foregroundStyle(palette.ink)
+        }.frame(width: 286, height: 540)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .background { surface }
             .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(palette.border, lineWidth: 1))
             .preferredColorScheme(palette.dark ? .dark : .light)
@@ -319,7 +332,7 @@ struct RailNode: View {
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: remainingText(provider, now: now))
                 HStack(spacing: 3) {
-                    Text(provider.name).font(.system(size: 9, weight: .medium))
+                    Text(provider.id == "agy" && provider.freshness(at: now) == "RESET_PENDING" ? "重置待确认" : provider.name).font(.system(size: 9, weight: .medium))
                         .foregroundStyle(palette.ink.opacity(0.84))
                     let period = compactPeriod(provider)
                     if !period.isEmpty {

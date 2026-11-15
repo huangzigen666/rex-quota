@@ -60,7 +60,7 @@ struct QuotaTests {
         let claude = try QuotaParsing.claude(Data(#"{"rate_limits":{"five_hour":{"used_percentage":32,"resets_at":"2030-01-01T00:00:00.123Z"},"seven_day":{"utilization":80}}}"#.utf8), at: now, relay: true)
         try expect(claude.primary?.remainingPercent == 68 && claude.windows.count == 2 && claude.status == "SNAPSHOT", "Claude supports native relay without upgrading to live")
         let agy = try QuotaParsing.agyCommand(Data(#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.04},{"id":"gemini-5h","window":"5h","remaining_fraction":0.73},{"id":"disabled-5h","window":"5h","remaining_fraction":0.9,"disabled":true}]}]}}}"#.utf8), at: now)
-        try expect(agy.windows.count == 2 && agy.primary?.remainingPercent == 73, "disabled quota is never available allowance")
+        try expect(agy.windows.count == 3 && agy.primary == nil && agy.windows[2].usableRemaining(at: now) == nil, "disabled row is preserved, never selected as allowance")
         try expect(agy.name == "Antigravity" && QuotaSnapshot.demo(at: now).providers.first { $0.id == "agy" }?.name == "Antigravity", "full capitalized display name in live and preview")
         do {
             _ = try QuotaParsing.agyCommand(Data(#"{"status":"SUCCESS","num_turns":1,"command":{"name":"usage","data":{"groups":[]}}}"#.utf8), at: now)
@@ -155,32 +155,34 @@ struct QuotaTests {
         // Argon joined as a third group whose weekly bucket is separate from the shared pools.
         let raw = #"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.99,"reset_time":"2030-01-01T00:00:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.97,"reset_time":"2030-01-01T00:00:00Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2030-01-02T00:00:00Z"},{"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]},{"name":"Gemini 4 Argon","buckets":[{"id":"gemini-argon-wtu-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2030-01-03T00:00:00Z"}]}]}}}"#
         let agy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now)
-        try expect(agy.primary?.id == "gemini-5h", "shared 5h remains the primary ring value")
-        try expect(agy.windows.count == 4, "disabled 5h is dropped and the Argon bucket joins the list")
-        let argon = agy.windows.first { $0.id == "gemini-argon-wtu-weekly" }
+        try expect(agy.primary == nil, "unverified grouping never supplies headline")
+        try expect(agy.windows.count == 5, "disabled row and Argon row are both preserved")
+        let argon = agy.windows.first { $0.bucketID == "gemini-argon-wtu-weekly" }
         try expect(argon?.label == "Gemini 4 Argon · 本周", "new model group keeps its own name and weekly period")
         try expect(argon?.remainingPercent == 0 && argon?.windowMinutes == 10080, "Argon fraction is remaining allowance, not usage")
         try expect(argon?.resetsAt == ISO8601DateFormatter().date(from: "2030-01-03T00:00:00Z")?.timeIntervalSince1970, "Argon reset time preserved")
-        try expect(agy.note.contains("组内共享，组间独立"), "note does not claim one shared pool across independent groups")
+        try expect(agy.note.contains("未确认对应额度") && !agy.note.contains("组间独立"), "unknown relationships are explicit")
 
         // Test currentModel selection and dynamic switching
         let claudeAgy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now, currentModel: "Claude Sonnet 5.5 (High)")
-        try expect(claudeAgy.primary?.id == "3p-weekly", "Claude model switches primary ring to 3p-weekly")
+        try expect(claudeAgy.primary == nil, "configured Claude does not prove quota binding")
         try expect(claudeAgy.note.contains("Claude Sonnet 5.5"), "note identifies active Claude model")
 
         let argonAgy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now, currentModel: "gemini-4-argon-high")
-        try expect(argonAgy.primary?.id == "gemini-argon-wtu-weekly", "Argon model switches primary ring to argon bucket")
+        try expect(argonAgy.primary == nil, "configured Argon does not prove quota binding")
 
         let flashAgy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now, currentModel: "Gemini 3.8 Flash (High)")
-        try expect(flashAgy.primary?.id == "gemini-5h", "Flash model selects 5h gemini bucket")
+        try expect(flashAgy.primary == nil, "configured Flash does not prove quota binding")
 
         var dynamic = agy
         dynamic.updateAntigravityModel("claude-opus-5-5-high")
-        try expect(dynamic.primary?.id == "3p-weekly", "in-memory switch to Claude takes effect immediately")
+        try expect(dynamic.primary == nil && dynamic.agyModel == "claude-opus-5-5-high", "model context changes without guessed selection")
         dynamic.updateAntigravityModel("Gemini 4 Argon")
-        try expect(dynamic.primary?.id == "gemini-argon-wtu-weekly", "in-memory switch to Argon takes effect immediately")
+        try expect(dynamic.primary == nil, "Argon switch cannot revive a guessed selection")
         dynamic.updateAntigravityModel("gemini-3.8-flash-low")
-        try expect(dynamic.primary?.id == "gemini-5h", "in-memory switch back to Gemini takes effect immediately")
+        try expect(dynamic.primary == nil, "switch back cannot revive guessed selection")
+        dynamic.updateAntigravityModel(nil)
+        try expect(dynamic.agyModel == nil && dynamic.primaryWindowID == nil, "nil clears old model and selection")
     }
     func testIndependentBucketRaisesLowQuota() throws {
         let provider = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "fixture", observedAt: 990,
@@ -190,14 +192,14 @@ struct QuotaTests {
                 QuotaWindow(id: "3p-weekly", label: "Claude and GPT models · 本周", remainingPercent: 0, windowMinutes: 10080),
                 QuotaWindow(id: "gemini-argon-wtu-weekly", label: "Gemini 4 Argon · 本周", remainingPercent: 0, windowMinutes: 10080)
             ])
-        try expect(provider.hasLowQuota(at: now), "independent Argon bucket is not masked by a healthy 5h pool")
-        try expect(provider.lowWindows(at: now).map(\.id) == ["3p-weekly", "gemini-argon-wtu-weekly"], "each exhausted bucket stays separate")
+        try expect(!provider.hasLowQuota(at: now), "unknown model access/applicability is not a proactive warning")
+        try expect(provider.windows.count == 4 && provider.lowWindows(at: now).isEmpty, "all reference rows remain without warning inference")
         let keys = LowQuota.keys(in: QuotaSnapshot(providers: [provider]), at: now)
-        try expect(keys == ["agy:3p-weekly", "agy:gemini-argon-wtu-weekly"], "warning keys use bucket ids, not only the primary window")
+        try expect(keys.isEmpty, "unverified AGY buckets cannot create proactive warning keys")
         var expired = provider; expired.windows[3].resetsAt = 999
         try expect(!expired.lowWindows(at: now).contains { $0.id == "gemini-argon-wtu-weekly" }, "reset-pending bucket is not current low quota")
         var healthy = provider; healthy.windows[3].remainingPercent = 12
-        try expect(healthy.lowWindows(at: now).map(\.id) == ["3p-weekly"], "12 percent is not below the 10 percent threshold")
+        try expect(healthy.lowWindows(at: now).isEmpty, "reference percentages do not establish warning eligibility")
     }
     func testProviderLinks() throws {
         try expect(ProviderLinks.topUpURL(for: "deepseek")?.absoluteString == "https://platform.deepseek.com/top_up", "DeepSeek top-up uses the URL linked by the official FAQ")
@@ -235,8 +237,74 @@ struct QuotaTests {
         let nextSunday = calendar.date(from: DateComponents(year: 2026, month: 10, day: 25, hour: 2, minute: 8))!
         try expect(QuotaFormatting.resetDescription(nextSunday.timeIntervalSince1970, now: earlier, calendar: calendar) == "10月25日 02:08 重置", "week-out reset must carry its calendar date")
     }
+    func testAgyObservationLifecycle() throws {
+        let raw = #"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Same","buckets":[{"id":"local","window":"new-cycle","remaining_fraction":0.3},{"id":"local","window":"weekly","disabled":true,"remaining_fraction":1},{"id":"bad","window":"5h","remaining_fraction":true}]}]}}}"#
+        let value = try QuotaParsing.agyCommand(Data(raw.utf8), at: now, currentModel: "request-start-A")
+        try expect(value.windows.count == 2 && Set(value.windows.map(\.id)).count == 2, "duplicate local IDs retain separate presentation rows")
+        try expect(value.windows[0].rawPeriod == "new-cycle" && value.windows[0].windowMinutes == nil, "unknown period stays literal")
+        try expect(value.agyIssues?.count == 1 && value.windows[1].disabled == true, "partial and disabled preserved distinctly")
+        for reset in ["2030-01-01T00:00:00Zx", "2030-01-01T00:00:00+24:00"] {
+            let input: [String: Any] = ["status": "SUCCESS", "num_turns": 0, "command": ["name": "usage", "data": ["groups": [["name": "G", "buckets": [["id": "x", "window": "w", "reset_time": reset]]]]]]]
+            let parsed = try QuotaParsing.agyCommand(JSONSerialization.data(withJSONObject: input), at: now)
+            try expect(parsed.windows.isEmpty && parsed.agyIssues?.count == 1, "invalid reset cannot be normalized into a measurement")
+        }
+        var ledger = RefreshLedger(providers: [value])
+        try expect(ledger.providers[0].observedAt == nil, "AGY persisted observations are not restored")
+        ledger.updateAntigravityModel("latest-B")
+        ledger.accept(value, at: now)
+        try expect(ledger.providers[0].agyModel == "latest-B" && ledger.providers[0].primary == nil, "late response uses latest selection")
+        ledger.updateAntigravityModel(nil)
+        ledger.accept(value, at: now)
+        try expect(ledger.providers[0].agyModel == nil, "late response cannot revive nil selection")
+        let empty = try QuotaParsing.agyCommand(Data(#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[]}}}"#.utf8), at: now)
+        ledger.accept(empty, at: now)
+        try expect(ledger.providers[0].windows.isEmpty && ledger.failures["agy"] == 0 && ledger.due["agy"] == 1060, "legal empty replaces rows without failure backoff")
+        ledger.accept(value, at: now)
+        ledger.accept(value, at: Date(timeIntervalSince1970: 1121))
+        try expect(ledger.providers[0].windows.isEmpty && ledger.providers[0].status == "ERROR", "stale relay cannot repopulate current AGY values")
+        ledger.accept(QuotaParsing.unavailable("agy", status: "ERROR", note: "offline"), at: now)
+        try expect(ledger.providers[0].windows.isEmpty && ledger.providers[0].observedAt == nil, "unknown account failure never refills old values")
+    }
+    func testAgySiteEvidence(_ file: String) throws {
+        struct Evidence: Decodable {
+            let evidenceKind: String
+            let agy: ProviderSnapshot
+        }
+        let evidence = try JSONDecoder().decode(Evidence.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+        try expect(evidence.evidenceKind == "sanitized-native-app-output-not-wire-response", "site evidence must not be represented as wire data")
+        let provider = evidence.agy
+        guard let observedAt = provider.observedAt else { throw CheckFailure(message: "site observation time missing") }
+        let time = Date(timeIntervalSince1970: observedAt)
+        let keys = LowQuota.keys(in: QuotaSnapshot(providers: [provider]), at: time).sorted()
+        print("SITE_EVIDENCE primary=\(provider.primary?.id ?? "nil") warnings=\(keys)")
+        var violations: [String] = []
+        if provider.primary != nil { violations.append("unverified legacy AGY selection produces a headline") }
+        if !keys.isEmpty { violations.append("unverified AGY applicability/access produces proactive warning candidates") }
+        try expect(violations.isEmpty, violations.joined(separator: "; "))
+    }
     static func main() async throws {
         let checks = QuotaTests()
+        let arguments = CommandLine.arguments
+        if let index = arguments.firstIndex(of: "--agy-parity"), arguments.indices.contains(index + 1) {
+            let data = try Data(contentsOf: URL(fileURLWithPath: arguments[index + 1]))
+            do {
+                let value = arguments.contains("--relay") ? try QuotaParsing.agyRelay(data, at: checks.now) : try QuotaParsing.agyCommand(data, at: checks.now)
+                let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+                print(String(decoding: try encoder.encode(value), as: UTF8.self))
+            } catch is QuotaFailure { print("{\"rejected\":true}") }
+            return
+        }
+        if let index = arguments.firstIndex(of: "--agy-site-evidence") {
+            guard arguments.indices.contains(index + 1) else { throw CheckFailure(message: "fixture path required") }
+            do {
+                try checks.testAgySiteEvidence(arguments[index + 1])
+                print("AGY site-evidence check passed (not a historical incident reproduction).")
+            } catch let error as CheckFailure {
+                print("FAIL: \(error.message)")
+                exit(1)
+            }
+            return
+        }
         try checks.testExpiredWindowNeverInventsFullAllowance()
         try checks.testMissingOrInvalidValueIsNotZeroOrOneHundred()
         try checks.testFiveHourChosenByDurationNotPosition()
@@ -244,6 +312,7 @@ struct QuotaTests {
         try checks.testCurrencyCannotBeConfusedWithAllowance()
         try checks.testNativeParsers()
         try checks.testAgyGemini4ArgonGroup()
+        try checks.testAgyObservationLifecycle()
         try checks.testIndependentBucketRaisesLowQuota()
         try checks.testProviderLinks()
         try checks.testResetDescriptionBeyondADayCarriesDate()
@@ -251,6 +320,6 @@ struct QuotaTests {
         try checks.testRefreshLedger()
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("14 Swift check groups passed (domain, native parsers, Argon group, independent low quota, provider links, reset format, update manifest, refresh ledger, docking/warnings, real child transport).")
+        print("15 Swift check groups passed (domain, parsers, AGY overview/lifecycle, provider links, reset format, updates, ledger, warnings, child transport).")
     }
 }

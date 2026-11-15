@@ -7,3 +7,6 @@ evidence/*.log
 .build-universal/
 dist/
 output/
+# Local account-derived evidence and recovered private review transcripts.
+docs/agy-recovery-20261114/
+Tests/fixtures/agy/site-snapshot-20261114.json

@@ -108,92 +108,20 @@ public enum QuotaParsing {
     }
     public static func agyRelay(_ data: Data, at now: Date) throws -> ProviderSnapshot {
         let object = try object(data)
-        guard let quota = object["quota"] as? [String: Any] else { throw QuotaFailure.invalidResponse }
-        var windows: [QuotaWindow] = []
-        for key in quota.keys.sorted() {
-            guard let window = quota[key] as? [String: Any], let raw = window["remaining_fraction"], !(raw is NSNull) else { continue }
-            let fraction = try number(raw); guard (0...1).contains(fraction) else { throw QuotaFailure.invalidResponse }
-            let minutes = try duration(window["window_duration_minutes"]) ?? (key.contains("weekly") ? 10080 : nil)
-            windows.append(QuotaWindow(id: key, label: label(minutes), remainingPercent: fraction * 100, windowMinutes: minutes, resetsAt: try epoch(window["reset_time"])))
+        guard let quota = object["quota"] as? [String: Any], quota.count <= 256 else { throw QuotaFailure.invalidResponse }
+        let buckets: [[String: Any]] = quota.keys.sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }.map { key in
+            guard var row = quota[key] as? [String: Any] else { return ["id": key, "disabled": "invalid"] }
+            row["id"] = key
+            return row
         }
-        guard !windows.isEmpty else { throw QuotaFailure.invalidResponse }
-        return ProviderSnapshot(id: "agy", name: "Antigravity", status: "SNAPSHOT", source: "Antigravity 状态栏", observedAt: now.timeIntervalSince1970, note: "模型额度", windows: windows)
+        return try agyObservation(groups: [["name": "状态栏额度", "buckets": buckets]], at: now, relay: true, model: nil)
     }
-    public static func matchAntigravityGroup(groupName: String, groupDescription: String, currentModel: String) -> Bool {
-        let model = currentModel.lowercased()
-        let name = groupName.lowercased()
-        let desc = groupDescription.lowercased()
-
-        // 1. Argon 专属检测
-        if model.contains("argon") {
-            return name.contains("argon") || desc.contains("argon")
-        }
-
-        // 2. Claude 和 GPT 专属检测
-        if model.contains("claude") || model.contains("sonnet") || model.contains("opus") || model.contains("haiku")
-            || model.contains("gpt") || model.contains("openai") || model.contains("3p") {
-            return name.contains("claude") || name.contains("gpt") || desc.contains("claude") || desc.contains("opus") || desc.contains("sonnet") || desc.contains("gpt")
-        }
-
-        // 3. Gemini 模型检测 (Flash, Pro, Ultra 等，排除 Argon)
-        if (model.contains("gemini") || model.contains("flash") || model.contains("pro")) && !model.contains("argon") {
-            return (name.contains("gemini") || desc.contains("gemini") || desc.contains("flash") || desc.contains("pro")) && !name.contains("argon")
-        }
-
-        // 4. 关键字兜底检测
-        let tokens = model.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
-        for token in tokens where token.count >= 3 {
-            if name.contains(token) || desc.contains(token) { return true }
-        }
-
-        return false
-    }
-
     public static func agyCommand(_ data: Data, at now: Date = Date(), currentModel: String? = nil) throws -> ProviderSnapshot {
         let result = try object(data)
         guard result["status"] as? String == "SUCCESS", (try number(result["num_turns"])) == 0,
             let command = result["command"] as? [String: Any], command["name"] as? String == "usage",
             let payload = command["data"] as? [String: Any], let groups = payload["groups"] as? [[String: Any]] else { throw QuotaFailure.invalidResponse }
-        var matchingWindows: [QuotaWindow] = []
-        var otherWindows: [QuotaWindow] = []
-        var targetPrimaryID: String? = nil
-
-        for group in groups {
-            guard let name = group["name"] as? String, let buckets = group["buckets"] as? [[String: Any]] else { throw QuotaFailure.invalidResponse }
-            let desc = group["description"] as? String ?? ""
-            let isCurrentGroup = currentModel.map { matchAntigravityGroup(groupName: name, groupDescription: desc, currentModel: $0) } ?? false
-
-            var groupWindows: [QuotaWindow] = []
-            var groupPreferredPrimary: String? = nil
-
-            for bucket in buckets {
-                // A disabled five-hour bucket is not available quota, even if it contains a number.
-                if bucket["disabled"] as? Bool == true { continue }
-                guard let id = bucket["id"] as? String, let period = bucket["window"] as? String else { throw QuotaFailure.invalidResponse }
-                let fraction = try number(bucket["remaining_fraction"])
-                guard (0...1).contains(fraction) else { throw QuotaFailure.invalidResponse }
-                let minutes = period == "5h" ? 300 : period == "weekly" ? 10080 : nil
-                let window = QuotaWindow(id: id, label: String(name.prefix(40)) + " · " + label(minutes), remainingPercent: fraction * 100, windowMinutes: minutes, resetsAt: try epoch(bucket["reset_time"]))
-                groupWindows.append(window)
-
-                if groupPreferredPrimary == nil || period == "5h" {
-                    groupPreferredPrimary = id
-                }
-            }
-
-            if isCurrentGroup {
-                matchingWindows.append(contentsOf: groupWindows)
-                targetPrimaryID = groupPreferredPrimary
-            } else {
-                otherWindows.append(contentsOf: groupWindows)
-            }
-        }
-        let windows = matchingWindows + otherWindows
-        guard !windows.isEmpty else { throw QuotaFailure.invalidResponse }
-
-        let primaryID = targetPrimaryID ?? windows.first(where: { $0.windowMinutes == 300 })?.id ?? windows.first?.id
-        let note = currentModel.map { "当前模型：\($0) · 组内共享，组间独立" } ?? "模型分组额度 · 组内共享，组间独立"
-        return ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "Antigravity CLI /usage · 只读命令", observedAt: now.timeIntervalSince1970, note: note, windows: windows, primaryWindowID: primaryID)
+        return try agyObservation(groups: groups, at: now, relay: false, model: currentModel)
     }
     public static func deepseek(_ data: Data, at now: Date = Date()) throws -> ProviderSnapshot {
         let result = try object(data)

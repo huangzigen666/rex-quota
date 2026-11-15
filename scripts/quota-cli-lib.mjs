@@ -67,9 +67,14 @@ export function parseArgs(argv) {
 function providerLine(provider) {
   const windows = provider.windows ?? [];
   const detail = windows.length
-    ? windows.map((window) => `${window.label} ${Math.round(window.remainingPercent)}%`).join(' · ')
+    ? windows.map((window) => {
+      const value = window.remainingPercent;
+      const text = window.disabled === true ? '停用（含义未确认）' : typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value)}%` : '—';
+      return `${window.label} ${text}`;
+    }).join(' · ') + (provider.id === 'agy' ? ` · ${provider.note}` : '')
     : provider.balance ? `${provider.currency ?? ''} ${provider.balance}` : provider.note;
-  return `${provider.id.padEnd(9)} ${String(provider.status).padEnd(12)} ${detail}`;
+  const issues = provider.id === 'agy' && provider.agyIssues?.length ? ` · 部分记录无效：${provider.agyIssues.join('；')}` : '';
+  return `${provider.id.padEnd(9)} ${String(provider.status).padEnd(12)} ${detail}${issues}`;
 }
 
 async function collect(ids, { env, readers }) {

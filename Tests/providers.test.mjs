@@ -55,7 +55,9 @@ test('agy model bucket without duration is not assumed to be five-hour', () => {
   assert.equal(result.status, 'SNAPSHOT');
   assert.equal(result.windows[0].windowMinutes, null);
   assert.equal(result.windows[0].remainingPercent, 18);
-  assert.throws(() => parseAgy({ quota: { model: { remaining_fraction: 1.1 } } }));
+  const invalid = parseAgy({ quota: { model: { remaining_fraction: 1.1 } } });
+  assert.equal(invalid.windows.length, 0);
+  assert.equal(invalid.agyIssues.length, 1);
 });
 test('DeepSeek decimal balance retains precision and never becomes a percentage', () => {
   const result = parseDeepSeek({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '0.00001234' }] });
