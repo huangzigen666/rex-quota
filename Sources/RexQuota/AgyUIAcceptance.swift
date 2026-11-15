@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import QuotaCore
 import CryptoKit
-import ScreenCaptureKit
 
 @MainActor
 func verifyOfflineAgyUI(store: QuotaStore) async throws {
@@ -46,16 +45,6 @@ func verifyOfflineAgyUI(store: QuotaStore) async throws {
         for child in view?.accessibilityChildren() ?? element?.accessibilityChildren() ?? [] { values += ax(child, depth: depth + 1) }
         return values
     }
-    func findAgy(_ object: Any, depth: Int = 0) -> NSAccessibilityProtocol? {
-        guard depth < 32 else { return nil }
-        let view = object as? NSView
-        let element = object as? NSAccessibilityElement
-        let role = view?.accessibilityRole() ?? element?.accessibilityRole()
-        let label = view?.accessibilityLabel() ?? element?.accessibilityLabel() ?? ""
-        if role == .button, label.hasPrefix("Antigravity，") { return object as? NSAccessibilityProtocol }
-        for child in view?.accessibilityChildren() ?? element?.accessibilityChildren() ?? [] { if let found = findAgy(child, depth: depth + 1) { return found } }
-        return nil
-    }
     func capture(_ window: NSWindow, _ name: String, scenario: String, phase: String, theme: String, provider: ProviderSnapshot, clock: Date, offset: Double = 0) throws {
         guard window.isVisible, let view = window.contentView, view.bounds.width > 0, view.bounds.height > 0,
               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw QuotaFailure.invalidResponse }
@@ -72,36 +61,6 @@ func verifyOfflineAgyUI(store: QuotaStore) async throws {
         try JSONSerialization.data(withJSONObject: observations, options: [.prettyPrinted, .sortedKeys]).write(to: folder.appendingPathComponent("observations.json"), options: .atomic)
         let eventData = try events.map { try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) + Data([10]) }.reduce(Data(), +)
         try eventData.write(to: folder.appendingPathComponent("events.jsonl"), options: .atomic)
-    }
-    func compositorCapture(_ window: NSWindow, _ name: String) async throws {
-        guard CGPreflightScreenCaptureAccess() else { throw QuotaFailure.unavailable }
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        let own = content.windows.filter { $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier }
-        guard let target = own.first(where: { $0.windowID == CGWindowID(truncatingIfNeeded: window.windowNumber) }) else {
-            print("OWN_WINDOW_CAPTURE_DIAGNOSTIC appkit=\(window.windowNumber) candidates=\(own.map { "\($0.windowID):\($0.frame)" })")
-            throw QuotaFailure.invalidResponse
-        }
-        let filter = SCContentFilter(desktopIndependentWindow: target)
-        let config = SCStreamConfiguration()
-        config.width = Int(target.frame.width * window.backingScaleFactor)
-        config.height = Int(target.frame.height * window.backingScaleFactor)
-        config.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw QuotaFailure.invalidResponse }
-        try data.write(to: folder.appendingPathComponent(name + "-compositor.png"), options: .atomic)
-        events.append(["action": "ScreenCaptureKit-single-own-window", "file": name + "-compositor.png", "windowID": window.windowNumber, "pid": ProcessInfo.processInfo.processIdentifier, "frame": NSStringFromRect(target.frame)])
-    }
-    func hoverRail(_ prefix: String) async throws {
-        guard let view = rail.contentView, let index = store.displaySnapshot.providers.firstIndex(where: { $0.id == "agy" }) else { throw QuotaFailure.invalidResponse }
-        let top = CGFloat(12 + 20 + 9) + CGFloat(index) * 83 + 36
-        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.isFlipped ? top : view.bounds.height - top), to: nil)
-        if let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: rail.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) { rail.sendEvent(event) }
-        events.append(["action": "native-hover", "filePrefix": prefix, "windowID": rail.windowNumber, "point": NSStringFromPoint(point)])
-        try? await Task.sleep(for: .seconds(2))
-        let own = NSApp.windows.filter { $0.isVisible && $0 !== rail && $0.level.rawValue > NSWindow.Level.floating.rawValue }
-        events.append(["action": "hover-observation", "filePrefix": prefix, "visibleCandidateWindows": own.map { ["id": $0.windowNumber, "frame": NSStringFromRect($0.frame)] }])
-        for (index, window) in own.enumerated() { try await compositorCapture(window, prefix + "-hover-\(index)") }
     }
     func detailWindows() -> [NSWindow] {
         NSApp.windows.filter { $0.isVisible && $0 !== rail && $0.contentView.map { $0.bounds.width >= 280 && $0.bounds.width < 330 && $0.bounds.height >= 530 } == true }

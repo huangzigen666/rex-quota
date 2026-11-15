@@ -39,8 +39,8 @@ UI输出必须使用新的项目内普通目录，不支持软链；验收参数
 ## 发布包
 
 - 文件：`AI-Quota-Monitor-v0.5.4-macos-universal.zip`
-- 大小：3,019,318 bytes
-- SHA-256：`6820ae7cce5e85a388c3e15da2b2bfabf229b26f7f85f6345ee830a98e87d8fb`
+- 大小：3,019,118 bytes
+- SHA-256：`066bb120728b3c97c7bb9a874411f5f940d36eae9ab8b81e9b9725598fab5736`
 - 版本/build：0.5.4 / 18；arm64 + x86_64；沿用稳定团队签名，未做Apple公证。
 
 ZIP封定后更新对外安装脚本pin，不反复重包以追逐自引用哈希；包内安装器由更新器通过明确的archive/hash/version参数调用。安装器真实包测试覆盖该覆盖参数路径。Rosetta通过不等于物理Intel或最低macOS实测。
