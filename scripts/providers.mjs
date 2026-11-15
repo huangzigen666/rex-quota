@@ -80,17 +80,58 @@ export function parseClaude(result, now = Date.now() / 1000, snapshot = false) {
     source: snapshot ? 'Claude Code 状态栏' : 'Claude OAuth usage（兼容接口）', observedAt: now, note: '订阅 · 模型额度', windows };
 }
 
-export function parseAgy(result, observedAt = Date.now() / 1000, live = false) {
-  const windows = [];
-  for (const [key, w] of Object.entries(result.quota ?? {})) {
-    if (w.remaining_fraction == null) continue;
-    const remaining = checkedPercent(w.remaining_fraction * 100);
-    // Only explicit bucket identity/window metadata supplies the period.
-    const minutes = w.window_duration_minutes ?? (key.includes('weekly') ? 10080 : null);
-    windows.push({ id: key, label: minutes ? windowLabel(minutes) : '模型额度', remainingPercent: remaining, windowMinutes: minutes, resetsAt: timestamp(w.reset_time) });
+export function parseAgyObservation(groups, observedAt, relay, model = null) {
+  if (!Array.isArray(groups) || groups.length > 128) throw new Error('INVALID_USAGE');
+  const windows = [], agyIssues = [];
+  let count = 0;
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  for (const [gi, group] of groups.entries()) {
+    if (!isObject(group) || typeof group.name !== 'string' || !group.name.length || group.name.length > 512 || !Array.isArray(group.buckets)) throw new Error('INVALID_USAGE');
+    count += group.buckets.length;
+    if (count > 512 || group.buckets.some(b => !isObject(b))) throw new Error('INVALID_USAGE');
+    for (const [bi, bucket] of group.buckets.entries()) {
+      const id = `agy:${gi}:${bi}`;
+      try {
+        if (typeof bucket.id !== 'string' || !bucket.id.length || bucket.id.length > 512) throw new Error();
+        if (bucket.disabled !== undefined && typeof bucket.disabled !== 'boolean') throw new Error();
+        const f = bucket.remaining_fraction;
+        if (f != null && (typeof f !== 'number' || !Number.isFinite(f) || f < 0 || f > 1)) throw new Error();
+        let minutes = null, period;
+        if (relay) {
+          const m = bucket.window_duration_minutes;
+          if (m != null && (!Number.isInteger(m) || m <= 0 || m > 525600)) throw new Error();
+          minutes = m ?? null;
+          period = m != null ? `${m} 分钟窗口` : '周期未提供';
+        } else {
+          if (typeof bucket.window !== 'string' || !bucket.window.length || bucket.window.length > 128) throw new Error();
+          period = bucket.window;
+          minutes = period === '5h' ? 300 : period === 'weekly' ? 10080 : null;
+        }
+        const reset = bucket.reset_time;
+        if (reset != null && typeof reset !== 'number' && typeof reset !== 'string') throw new Error();
+        if (typeof reset === 'string' && !/^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])$(?![\s\S])/.test(reset)) throw new Error();
+        windows.push({ id, bucketID: bucket.id, label: `${group.name} · ${relay ? bucket.id + ' · ' : ''}${minutes === 300 ? '5 小时' : minutes === 10080 ? '本周' : period}`,
+          remainingPercent: f == null ? null : f * 100, windowMinutes: minutes, resetsAt: timestamp(reset),
+          ...(bucket.disabled !== undefined ? { disabled: bucket.disabled } : {}), rawPeriod: period });
+      } catch { agyIssues.push(`${id}：记录格式无效，未采用`); }
+    }
   }
-  if (!windows.length) return unavailable('agy', 'UNSUPPORTED', '尚未取得模型额度字段', 'Antigravity 状态栏');
-  return { id: 'agy', name: names.agy, status: live ? 'LIVE' : 'SNAPSHOT', source: live ? 'Antigravity backend（兼容接口）' : 'Antigravity 状态栏', observedAt, note: 'Gemini · 模型额度', windows };
+  const agyModel = typeof model === 'string' && model.trim() ? model.trim() : null;
+  return { id: 'agy', name: names.agy, status: relay ? 'SNAPSHOT' : 'LIVE',
+    source: relay ? 'Antigravity 状态栏' : 'Antigravity CLI /usage · 只读命令', observedAt,
+    note: `${agyModel ? `配置模型：${agyModel} · ` : ''}未确认对应额度 · 权限未确认 · 账户未核验`,
+    windows, primaryWindowID: null, agyModel, agyObservation: true, agyIssues };
+}
+
+export function parseAgy(result, observedAt = Date.now() / 1000, live = false) {
+  if (!result?.quota || typeof result.quota !== 'object' || Array.isArray(result.quota) || Object.keys(result.quota).length > 256) throw new Error('INVALID_USAGE');
+  const buckets = Object.keys(result.quota).sort().map(key => {
+    const row = result.quota[key];
+    return row && typeof row === 'object' && !Array.isArray(row) ? { ...row, id: key } : { id: key, disabled: 'invalid' };
+  });
+  const value = parseAgyObservation([{ name: '状态栏额度', buckets }], observedAt, true);
+  if (live) { value.status = 'LIVE'; value.source = 'Antigravity backend（兼容接口）'; }
+  return value;
 }
 
 export function parseDeepSeek(result, now = Date.now() / 1000) {
@@ -198,7 +239,8 @@ export async function readClaude() {
 export async function readAgy() {
   if (process.env.QUOTA_AGY_STATUSLINE) {
     const data = JSON.parse(await readFile(process.env.QUOTA_AGY_STATUSLINE, 'utf8'));
-    if (!data.observedAt || !data.payload) throw new Error('INVALID_RELAY');
+    if (typeof data.observedAt !== 'number' || !Number.isFinite(data.observedAt) || data.observedAt <= 0 || data.observedAt > Date.now() / 1000 + 5 || !data.payload) throw new Error('INVALID_RELAY');
+    if (Date.now() / 1000 - data.observedAt > 120) return unavailable('agy', 'ERROR', '状态栏来源已过期；未采用旧额度，未自动切换来源', 'Antigravity 状态栏');
     return parseAgy(data.payload, data.observedAt);
   }
   return unavailable('agy', 'BLOCKED_PERMISSION', '原生额度路径要求信任项目；尚未接入快照', 'Antigravity /usage');

@@ -179,6 +179,9 @@ public struct ProviderClient: Sendable {
         let object = try QuotaParsing.object(Data(contentsOf: file))
         guard let time = object["observedAt"] as? Double, time > 0, time <= Date().timeIntervalSince1970 + 5,
             let payload = object["payload"] as? [String: Any] else { throw QuotaFailure.invalidResponse }
+        if id == "agy", Date().timeIntervalSince1970 - time > 120 {
+            return QuotaParsing.unavailable("agy", status: "ERROR", note: "状态栏来源已过期；未采用旧额度，未自动切换来源", source: "Antigravity 状态栏")
+        }
         let data = try JSONSerialization.data(withJSONObject: payload)
         let now = Date(timeIntervalSince1970: time)
         if id == "claude" { return try QuotaParsing.claude(data, at: now, relay: true) }

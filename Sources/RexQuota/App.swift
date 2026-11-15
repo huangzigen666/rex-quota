@@ -4,7 +4,7 @@ import QuotaCore
 import QuotaRuntime
 import Combine
 
-private let projectRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+private let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
 
 @MainActor
 final class QuotaStore: ObservableObject {
@@ -16,8 +16,9 @@ final class QuotaStore: ObservableObject {
     @Published var proxy = "" { didSet { savePreferences() } }
     @Published var automaticUpdates = true { didSet { savePreferences(); UpdateController.shared.automaticUpdatesChanged() } }
     @Published var settingsMessage: String?
+    @Published var offlineUIClock: Date?
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
-    var displaySnapshot: QuotaSnapshot { demo ? demoSnapshot : snapshot }
+    var displaySnapshot: QuotaSnapshot { ProcessInfo.processInfo.arguments.contains("--offline-agy") ? snapshot : demo ? demoSnapshot : snapshot }
     private let snapshotURL: URL
     let stateDirectory: URL
     private var ledger = RefreshLedger()
@@ -28,6 +29,46 @@ final class QuotaStore: ObservableObject {
     private var running = false
     init() {
         let args = ProcessInfo.processInfo.arguments
+        if (args.contains("--verify-agy-ui") || args.contains("--verify-agy-ui-followup")) && !args.contains("--offline-agy") {
+            fputs("AGY UI verification requires --offline-agy\n", stderr)
+            exit(2)
+        }
+        if args.contains("--offline-agy") {
+            guard FileManager.default.fileExists(atPath: projectRoot.appendingPathComponent("Package.swift").path),
+                  FileManager.default.fileExists(atPath: projectRoot.appendingPathComponent("Sources/RexQuota/App.swift").path) else {
+                fputs("offline AGY verification must run from the source project root\n", stderr)
+                exit(2)
+            }
+            let allowed = ["--offline-agy", "--verify-agy-ui", "--verify-agy-ui-followup", "--state-directory"]
+            guard let index = args.firstIndex(of: "--state-directory"), args.indices.contains(index + 1),
+                  !args[index + 1].hasPrefix("--"),
+                  args.dropFirst().enumerated().allSatisfy({ offset, arg in offset + 1 == index + 1 || allowed.contains(arg) }) else {
+                fputs("offline AGY requires only --offline-agy [--verify-agy-ui] --state-directory <project artifacts path>\n", stderr)
+                exit(2)
+            }
+            var componentPath = URL(fileURLWithPath: "/", isDirectory: true)
+            for component in URL(fileURLWithPath: args[index + 1]).standardizedFileURL.pathComponents.dropFirst() {
+                componentPath.appendPathComponent(component)
+                if (try? FileManager.default.destinationOfSymbolicLink(atPath: componentPath.path)) != nil {
+                    fputs("offline AGY state path must not contain symbolic links\n", stderr)
+                    exit(2)
+                }
+            }
+            var ancestor = URL(fileURLWithPath: args[index + 1]).standardizedFileURL
+            var suffix: [String] = []
+            while !FileManager.default.fileExists(atPath: ancestor.path), ancestor.path != "/" {
+                suffix.insert(ancestor.lastPathComponent, at: 0)
+                ancestor.deleteLastPathComponent()
+            }
+            var resolved = ancestor.resolvingSymlinksInPath().standardizedFileURL
+            for component in suffix { resolved.appendPathComponent(component, isDirectory: true) }
+            let destination = resolved.path
+            let artifacts = projectRoot.appendingPathComponent("artifacts").resolvingSymlinksInPath().standardizedFileURL.path + "/"
+            guard destination.hasPrefix(artifacts) else {
+                fputs("offline AGY state must be beneath this project's artifacts directory\n", stderr)
+                exit(2)
+            }
+        }
         if let index = args.firstIndex(of: "--state-directory"), args.indices.contains(index + 1) {
             stateDirectory = URL(fileURLWithPath: args[index + 1], isDirectory: true)
         } else {
@@ -37,24 +78,24 @@ final class QuotaStore: ObservableObject {
             snapshotURL = URL(fileURLWithPath: args[index + 1])
         } else { snapshotURL = stateDirectory.appendingPathComponent("snapshot.json") }
         demo = args.contains("--demo")
-        if let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("preferences.json")),
+        if !args.contains("--offline-agy"), let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("preferences.json")),
             let prefs = try? JSONDecoder().decode(Preferences.self, from: data) {
             theme = (0...2).contains(prefs.theme) ? prefs.theme : 0; proxy = prefs.proxy
             automaticUpdates = prefs.automaticUpdates ?? true
         }
-        load()
-        checkAntigravityModelChange()
+        if args.contains("--offline-agy") {
+            snapshot = QuotaSnapshot.demo(at: Date())
+            snapshot.providers[2].updateAntigravityModel("离线合成模型")
+            demo = true
+        } else {
+            load()
+            checkAntigravityModelChange()
+        }
     }
     private var lastKnownAntigravityModel: String? = nil
 
     private func checkAntigravityModelChange() {
-        guard let current = AntigravityEnvironment.detectCurrentModel() else { return }
-        if lastKnownAntigravityModel == nil {
-            lastKnownAntigravityModel = current
-            ledger.updateAntigravityModel(current)
-            snapshot = QuotaSnapshot(providers: ledger.providers)
-            return
-        }
+        let current = AntigravityEnvironment.detectCurrentModel()
         if current != lastKnownAntigravityModel {
             lastKnownAntigravityModel = current
             ledger.updateAntigravityModel(current)
@@ -72,7 +113,7 @@ final class QuotaStore: ObservableObject {
             let canonical = QuotaSnapshot.disconnected.providers.map { empty in
                 var provider = value.providers.first(where: { $0.id == empty.id && ["LIVE", "SNAPSHOT", "NOT_CONNECTED", "ERROR", "NEEDS_AUTH", "BLOCKED_INPUT", "UNSUPPORTED"].contains($0.status) }) ?? empty
                 provider.name = empty.name
-                return provider
+                return empty.id == "agy" ? empty : provider
             }
             snapshot = QuotaSnapshot(generatedAt: value.generatedAt, providers: canonical)
             ledger = RefreshLedger(providers: canonical); message = nil
@@ -106,7 +147,7 @@ final class QuotaStore: ObservableObject {
         }
     }
     private func begin(ids: [String]) {
-        guard operation == nil, !demo, !sleeping, !ids.isEmpty else { return }
+        guard operation == nil, !demo, !sleeping, !ids.isEmpty, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         do { try ensureDirectory() } catch { message = "本机缓存目录不可写，未开始读取"; return }
         busy = true; message = nil
         generation += 1; let token = generation
@@ -116,6 +157,7 @@ final class QuotaStore: ObservableObject {
                 for id in ids { group.addTask { await client.read(id) } }
                 for await result in group {
                     guard !Task.isCancelled, let self, self.generation == token else { group.cancelAll(); continue }
+                    if result.id == "agy" { self.checkAntigravityModelChange() }
                     self.ledger.accept(result, at: Date())
                     self.snapshot = QuotaSnapshot(providers: self.ledger.providers)
                     self.saveSnapshot()
@@ -136,15 +178,19 @@ final class QuotaStore: ObservableObject {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
     private func savePreferences() {
-        guard !ProcessInfo.processInfo.arguments.contains("--render-previews") else { return }
+        guard !ProcessInfo.processInfo.arguments.contains("--render-previews"), !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         do { try write(Preferences(theme: theme, proxy: proxy, automaticUpdates: automaticUpdates), to: stateDirectory.appendingPathComponent("preferences.json")) }
         catch { settingsMessage = "外观、连接与更新设置未能保存" }
     }
     private func saveSnapshot() {
-        do { try write(snapshot, to: snapshotURL) }
+        guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
+        var persisted = snapshot
+        persisted.providers = persisted.providers.map { $0.id == "agy" ? QuotaSnapshot.disconnected.providers[2] : $0 }
+        do { try write(persisted, to: snapshotURL) }
         catch { message = "本次值已显示，本机缓存未能保存" }
     }
     func saveConnection(key: String, proxy proposed: String) {
+        guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         let address = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
         if !address.isEmpty {
             guard let url = URL(string: address), url.scheme == "http", url.host != nil, let port = url.port, (1...65535).contains(port), url.user == nil, url.password == nil,
@@ -257,7 +303,7 @@ struct ProviderRow: View {
                             Text(provider.name).font(.system(size: 14, weight: .semibold))
                             Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(palette.secondary.opacity(0.7))
                         }
-                        Text(provider.note.isEmpty ? "账户额度" : provider.note)
+                        Text(provider.id == "agy" ? provider.agySummary : provider.note.isEmpty ? "账户额度" : provider.note)
                             .font(.system(size: 10)).foregroundStyle(palette.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 8)
@@ -295,7 +341,7 @@ struct ProviderRow: View {
                     HStack {
                         Text(window.label).font(.system(size: 10))
                         Spacer()
-                        Text(window.usableRemaining(at: now).map { String(format: "%.0f%% 剩余", $0) } ?? "待确认").font(.system(size: 10)).monospacedDigit()
+                        Text(window.disabled == true ? "停用（含义未确认）" : window.usableRemaining(at: now).map { String(format: "%.0f%% 剩余", $0) } ?? "待确认").font(.system(size: 10)).monospacedDigit()
                     }.foregroundStyle(palette.secondary)
                 }
                 Text("来源：" + (provider.source.isEmpty ? "尚未接入" : provider.source)).font(.system(size: 9)).foregroundStyle(palette.secondary).textSelection(.enabled)
@@ -393,7 +439,7 @@ struct LivePanel: View {
             } else {
             QuotaRail(snapshot: store.displaySnapshot,
                 demo: store.demo, dark: store.theme == 0 ? systemScheme == .dark : store.theme == 2,
-                now: timeline.date, busy: store.busy, message: store.message,
+                now: ProcessInfo.processInfo.arguments.contains("--offline-agy") ? store.offlineUIClock ?? timeline.date : timeline.date, busy: store.busy, message: store.message,
                 toggleMode: { store.demo.toggle(); store.message = nil },
                 toggleTheme: { store.theme = (store.theme + 1) % 3 },
                 refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) },
@@ -421,7 +467,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let store = Self.store {
             PanelController.shared.show(store: store)
             let arguments = ProcessInfo.processInfo.arguments
-            if arguments.contains("--verify-login-plist") {
+            if arguments.contains("--offline-agy") {
+                if arguments.contains("--verify-agy-ui") || arguments.contains("--verify-agy-ui-followup") {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(500))
+                        do { try await verifyOfflineAgyUI(store: store); exit(0) }
+                        catch { print("FAIL: offline AGY UI: \(error)"); exit(1) }
+                    }
+                }
+            } else if arguments.contains("--verify-login-plist") {
                 let path = "/Applications/余量 AI Quota Monitor.app"
                 let pass = (try? LoginItemManager.plistData(appPath: path)).flatMap(LoginItemManager.appPath(from:)) == path
                 print(pass ? "PASS: login plist encodes the current app path" : "FAIL: login plist path mismatch")
@@ -492,7 +546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             PanelController.shared.validateScreenState()
             return .terminateCancel
         }
-        if Self.userRequestedTermination && !systemPowerOff && UpdateController.shared.shouldInstallOnQuit {
+        if !ProcessInfo.processInfo.arguments.contains("--offline-agy"), Self.userRequestedTermination && !systemPowerOff && UpdateController.shared.shouldInstallOnQuit {
             if !UpdateController.shared.prepareInstallOnQuit() {
                 fputs("Warning: update install helper could not be started; pending update retained.\n", stderr)
             }
@@ -608,7 +662,11 @@ struct RexQuotaApp: App {
     @ObservedObject private var controller = PanelController.shared
     init() {
         let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--import-deepseek-key-from-env") || arguments.contains("--import-deepseek-key-from-file") {
+        if (arguments.contains("--verify-agy-ui") || arguments.contains("--verify-agy-ui-followup")) && !arguments.contains("--offline-agy") {
+            fputs("AGY UI verification requires --offline-agy\n", stderr)
+            exit(2)
+        }
+        if !arguments.contains("--offline-agy"), arguments.contains("--import-deepseek-key-from-env") || arguments.contains("--import-deepseek-key-from-file") {
             exit(importDeepSeekKey(arguments: arguments))
         }
         let model = QuotaStore()

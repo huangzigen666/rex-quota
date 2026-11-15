@@ -8,7 +8,7 @@ import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { parseClaude, parseCodex, parseDeepSeek, unavailable } from './providers.mjs';
+import { parseClaude, parseCodex, parseDeepSeek, parseAgyObservation, unavailable } from './providers.mjs';
 
 export const PROVIDER_IDS = ['claude', 'codex', 'agy', 'grok', 'deepseek'];
 
@@ -102,69 +102,12 @@ async function requestJSON(url, headers, { timeout = 20000 } = {}) {
   }
 }
 
-export function matchAntigravityGroup(name, desc, currentModel) {
-  const model = currentModel.toLowerCase();
-  const gName = name.toLowerCase();
-  const gDesc = (desc || '').toLowerCase();
-  if (model.includes('argon')) return gName.includes('argon') || gDesc.includes('argon');
-  if (['claude', 'sonnet', 'opus', 'haiku', 'gpt', 'openai', '3p'].some(k => model.includes(k))) {
-    return ['claude', 'gpt', 'opus', 'sonnet'].some(k => gName.includes(k) || gDesc.includes(k));
-  }
-  if (['gemini', 'flash', 'pro'].some(k => model.includes(k)) && !model.includes('argon')) {
-    return (gName.includes('gemini') || gDesc.includes('gemini') || gDesc.includes('flash') || gDesc.includes('pro')) && !gName.includes('argon');
-  }
-  return false;
-}
-
 /** Parse the Antigravity CLI `/usage` JSON (CLI 1.4.1+, generic groups/buckets). */
 export function parseAgyUsage(result, now = Date.now() / 1000, currentModel = null) {
   if (result?.status !== 'SUCCESS' || result?.num_turns !== 0) throw new Error('INVALID_USAGE');
   const command = result.command;
   if (command?.name !== 'usage' || !Array.isArray(command?.data?.groups)) throw new Error('INVALID_USAGE');
-  const matchingWindows = [];
-  const otherWindows = [];
-  const seen = new Set();
-  let targetPrimaryID = null;
-
-  for (const group of command.data.groups) {
-    if (typeof group?.name !== 'string' || !Array.isArray(group?.buckets)) throw new Error('INVALID_USAGE');
-    const isCurrent = currentModel ? matchAntigravityGroup(group.name, group.description, currentModel) : false;
-    let groupPreferredPrimary = null;
-    const groupWindows = [];
-
-    for (const bucket of group.buckets) {
-      if (bucket?.disabled === true) continue;
-      if (typeof bucket?.id !== 'string' || typeof bucket?.window !== 'string') throw new Error('INVALID_USAGE');
-      const fraction = bucket.remaining_fraction;
-      if (typeof fraction !== 'number' || !Number.isFinite(fraction) || fraction < 0 || fraction > 1 || seen.has(bucket.id)) throw new Error('INVALID_USAGE');
-      seen.add(bucket.id);
-      const minutes = bucket.window === '5h' ? 300 : bucket.window === 'weekly' ? 10080 : null;
-      groupWindows.push({
-        id: bucket.id,
-        label: `${group.name.slice(0, 40)} · ${windowLabel(minutes)}`,
-        remainingPercent: fraction * 100,
-        windowMinutes: minutes,
-        resetsAt: timestamp(bucket.reset_time),
-      });
-      if (!groupPreferredPrimary || bucket.window === '5h') groupPreferredPrimary = bucket.id;
-    }
-
-    if (isCurrent) {
-      matchingWindows.push(...groupWindows);
-      if (!targetPrimaryID) targetPrimaryID = groupPreferredPrimary;
-    } else {
-      otherWindows.push(...groupWindows);
-    }
-  }
-
-  const windows = [...matchingWindows, ...otherWindows];
-  if (!windows.length) throw new Error('INVALID_USAGE');
-  const primaryWindowID = targetPrimaryID || windows.find(w => w.windowMinutes === 300)?.id || windows[0]?.id;
-  const note = currentModel ? `当前模型：${currentModel} · 组内共享，组间独立` : '模型分组额度 · 组内共享，组间独立';
-  return {
-    id: 'agy', name: NAMES.agy, status: 'LIVE', source: 'Antigravity CLI /usage · 只读命令',
-    observedAt: now, note, windows, primaryWindowID,
-  };
+  return parseAgyObservation(command.data.groups, now, false, currentModel);
 }
 
 function errorNote(error) {
@@ -269,11 +212,10 @@ export async function readAll({ env = process.env, platform = process.platform, 
   return { generatedAt: Date.now() / 1000, providers: values };
 }
 
-export function doctor({ env = process.env, platform = process.platform } = {}) {
-  const resolve = (name) => resolveExecutable(name, { env, platform });
+export function doctor({ env = process.env, platform = process.platform, exists = fileExists, resolve = name => resolveExecutable(name, { env, platform }) } = {}) {
   const credentials = {
     deepseek: Boolean(env.DEEPSEEK_API_KEY || env.REXQUOTA_DEEPSEEK_API_KEY),
-    claude: Boolean(env.CLAUDE_CODE_CREDENTIALS_JSON || env.CLAUDE_CODE_CREDENTIALS_FILE || fileExists(join(homedir(), '.claude', '.credentials.json'))),
+    claude: Boolean(env.CLAUDE_CODE_CREDENTIALS_JSON || env.CLAUDE_CODE_CREDENTIALS_FILE || exists(join(homedir(), '.claude', '.credentials.json'))),
   };
   const providers = PROVIDER_IDS.map((id) => {
     const executable = ['codex', 'agy'].includes(id) ? resolve(id) : null;

@@ -22,8 +22,9 @@ jobs:
           node-version: "24"
       - run: node --version
       - run: node --test Tests/providers.test.mjs Tests/cli.test.mjs
-      - run: node scripts/quota-cli.mjs doctor --json
-      - run: node scripts/quota-cli.mjs read --all --json
+      # Reader/doctor behavior is tested above with injected synthetic dependencies.
+      - run: node scripts/quota-cli.mjs version
+      - run: node scripts/quota-cli.mjs help
 
   windows-binary:
     name: windows compiled CLI
@@ -36,13 +37,7 @@ jobs:
       - run: bun --version
       - run: bun build --compile --target=bun-windows-x64 scripts/quota-cli.mjs --outfile dist/cli/quota-windows-x64.exe
       - run: ./dist/cli/quota-windows-x64.exe version
-      - shell: pwsh
-        run: |
-          ./dist/cli/quota-windows-x64.exe doctor --json | Out-File -Encoding utf8 doctor.json
-          Get-Content doctor.json | ConvertFrom-Json | Select-Object platform, arch, runtime
-          $snapshot = ./dist/cli/quota-windows-x64.exe read --all --json | ConvertFrom-Json
-          if ($snapshot.providers.Count -ne 5) { throw "expected 5 providers, got $($snapshot.providers.Count)" }
-          $snapshot.providers | ForEach-Object { "$($_.id) => $($_.status)" }
+      - run: ./dist/cli/quota-windows-x64.exe help
 
   macos-app-checks:
     name: macOS app checks
@@ -52,4 +47,11 @@ jobs:
       - run: swift --version
       - run: swift build
       - run: swift run QuotaCoreChecks
+
+  macos-security-boundary:
+    name: macOS synthetic Security boundary (system interaction policy)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      # Uses injected credential data, but changes/restores process-wide Security UI policy.
       - run: swift run QuotaRuntimeChecks

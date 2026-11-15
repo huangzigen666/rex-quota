@@ -2,6 +2,10 @@
 
 AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for ChatGPT (Codex), Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
 
+**v0.5.4 / build 18：AGY 额度安全概览。** 当前 `/usage`／relay 的额度记录没有经核实的精确模型绑定、权限或跨组共池身份，因此 AGY 主值显示 `—`，详情保留分组、原周期、百分比、停用和局部问题；不按模型关键词猜组，不把额度当权限，不发未经证实的 AGY 主动告警。配置模型不代表活跃会话模型。AGY 不从跨启动缓存恢复，失败不回填旧值；超过 120 秒的 relay 明确报错且不自动切换来源。其他 provider 缓存和告警规则不变。历史事故未还原，本次修复不等于真实账户权限或共享关系已验证。变更与限定验收见 [AGY 安全概览](docs/STAGE-18-AGY-SAFE-OVERVIEW.md)。
+
+以下版本记录为历史行为，不代表当前候选仍保留 AGY 猜组规则。
+
 v0.5.3 更新 ChatGPT 为官方正版旋涡标志（支持桌面彩色品牌标与菜单栏自适应单色模板图），并支持 Antigravity（AGY）按当前使用模型自动选择额度分组（Gemini / Claude & GPT / Argon）与模型切换时的秒级即时联动切换。详见[ChatGPT 图标更新与 Antigravity 模型额度联动](docs/STAGE-17-CHATGPT-ICON-AND-AGY-MODEL-QUOTA.md)。
 
 v0.5.2 将「Codex」显示名改为「ChatGPT」（内部 id 仍为 `codex`），并在多额度池账户中按 `limitName`/`limitId` 列出全部窗口；主环固定取 `codex` 主池，模型专属桶不再抢占主数值。当前账户仍只有周额度，没有 300 分钟窗口。详见[ChatGPT 显示名与多额度池](docs/STAGE-16-CHATGPT-QUOTA-POOLS.md)。
@@ -60,11 +64,11 @@ node scripts/quota-cli.mjs read --provider deepseek --json
 4. 底部 `…` 可切换演示／真实数据、主题、显示、连接设置和退出；主题在系统、浅色、深色间循环。
 5. 启动自动读取，额度正常每 60 秒刷新，DeepSeek 余额每 120 秒；也可手动刷新。采集时间超过两分钟标记过期，失败立即将保留值标旧，重置到期不自动填满。
 
-首次启动先显示本机缓存，再自动读取。演示模式不查询；睡眠取消读取、唤醒恢复；缺少认证或输入时退避十分钟，普通错误指数退避。不会发送大模型任务、自动充值、修改套餐或自动授予项目信任。Claude 不实现 OAuth 令牌刷新；Codex / Antigravity 沿用原生 CLI 的现有认证行为。
+首次启动先显示非 AGY 的本机缓存，再自动读取；AGY 等待本次新观察，不恢复跨启动额度。演示模式不查询；睡眠取消读取、唤醒恢复；缺少认证或输入时退避十分钟，普通错误指数退避。不会发送大模型任务、自动充值、修改套餐或自动授予项目信任。Claude 不实现 OAuth 令牌刷新；Codex / Antigravity 沿用原生 CLI 的现有认证行为。
 
-左右停靠时，任一有效额度窗口低于 10% 或人民币余额低于 ¥5 才主动展开，默认约 12 秒后收起，鼠标停留或详情打开时继续展示。同一低值只提醒一次，有效值恢复后再次跌破阈值才重新提醒。恰好 10%／¥5 不触发；演示、旧值、刷新失败、已到重置时间的窗口和非人民币余额不触发。独立模型分组（例如 Gemini 4 Argon 的单独周额度）与主 5h 池同等对待：低于阈值时服务图标出现琥珀圆点，详情把低额度窗口排在最前并以琥珀标出；超过 24 小时的恢复时间显示具体月日。系统「减少透明度」开启时遵循系统设置。顶部图标采用单色菜单栏标识，桌面保留官方彩色原图。
+左右停靠时，任一有效额度窗口低于 10% 或人民币余额低于 ¥5 才主动展开，默认约 12 秒后收起，鼠标停留或详情打开时继续展示。同一低值只提醒一次，有效值恢复后再次跌破阈值才重新提醒。恰好 10%／¥5 不触发；演示、旧值、刷新失败、已到重置时间的窗口和非人民币余额不触发。AGY 不纳入未经证实的主动低额度提醒或全局告警点；详情仍保留原始窗口，并对已观察到的低百分比作行内标记，不据此判断模型不可用。超过 24 小时的恢复时间显示具体月日。系统「减少透明度」开启时遵循系统设置。顶部图标采用单色菜单栏标识，桌面保留官方彩色原图。
 
-公开发布包使用本机稳定代码签名身份（优先 Developer ID，其次 Apple Development；见 `scripts/signing-identity.sh`），未做 Apple 公证：用户首次打开仍需右键 App →「打开」，或在终端移除 quarantine 标记。`scripts/build-release.sh` 会用合成数据分别跑 arm64 与 Rosetta x86_64 的 11 项原生窗口检查后再打包。
+公开发布包使用本机稳定代码签名身份（优先 Developer ID，其次 Apple Development；见 `scripts/signing-identity.sh`），未做 Apple 公证：用户首次打开仍需右键 App →「打开」，或在终端移除 quarantine 标记。`scripts/build-release.sh` 要求稳定签名，分别用 arm64 与 Rosetta x86_64 运行受限离线 UI 冒烟检查后再打包；不把 Rosetta 验证当作物理 Intel 或最低 macOS 实测。
 
 DeepSeek 详情里的「去开放平台充值」按钮打开官方 `https://platform.deepseek.com/top_up`（地址取自 DeepSeek 官方 FAQ），浏览器已有平台登录态即可扫码支付；打开失败时原位显示可复制的手动地址。
 
@@ -76,7 +80,7 @@ DeepSeek 详情里的「去开放平台充值」按钮打开官方 `https://plat
 |---|---|---|
 | Claude | 当前 CLI `auth status` 返回 `loggedIn=false`；原生读取显示需登录 | 不据此判断网页或其他配置的全部账号；未代登录、刷新令牌 |
 | ChatGPT（Codex） | 官方 `account/rateLimits/read` 成功 | 当前响应只有 `codex` 桶的周额度，没有 300 分钟窗口；多桶时详情按 `limitName`/`limitId` 全部列出，主环固定在 `codex` 主池 |
-| Antigravity | 原生只读 `/usage` 成功，`num_turns=0`；1.4.1 起响应包含 Gemini Models、Claude and GPT models、Gemini 4 Argon 三个分组 | 按分组展示、组内共享、组间独立；Gemini 4 Argon 是独立周额度；停用桶不作可用额度；独立分组低于阈值会显示琥珀点；未确认信任、未改配置 |
+| Antigravity | 历史已验证原生 `/usage` 的 `num_turns=0`；当前 1.5.9 只取得应用输出，未安全重采原始响应 | 保留各组明细、停用和未知周期；未确认模型关系时主值 `—`、不主动告警；不推断权限或组间独立，不安装 hook／relay |
 | Grok Bot | 阶段 01 人工快照曾确认试用用完；本版自动来源未验证 | 本版不冒用旧快照为实时值；未读取聊天或浏览器凭据 |
 | DeepSeek | 原生 `GET /user/balance` 成功 | 余额不是五小时额度；Finder 启动需要本机钥匙串中已有密钥（连接设置或 `--import-deepseek-key-from-file` 显式导入），缺失时保留旧值并标旧 |
 
