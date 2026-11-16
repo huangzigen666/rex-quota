@@ -29,6 +29,8 @@ enum OfficialAssets {
 
 func compactPeriod(_ provider: ProviderSnapshot) -> String {
     if provider.balance != nil { return "余额" }
+    // AGY shows its weekly pool; the label names the basis the number is read against.
+    if provider.id == "agy" { return "本周" }
     switch provider.primary?.windowMinutes {
     case 300: return "5h"
     case 10080: return "7d"
@@ -115,7 +117,8 @@ struct QuotaRing: View {
     let palette: Palette
     var diameter: CGFloat = 48
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var value: Double? { provider.primary?.usableRemaining(at: now) }
+    /// One number per provider: AGY shows its weekly pool, everything else its primary window.
+    private var value: Double? { provider.headlineRemaining(at: now) }
     private var stale: Bool { provider.freshness(at: now) == "STALE" }
     private var identity: Color { providerColor(provider.id, dark: palette.dark) }
     private var low: Bool { provider.hasLowQuota(at: now) }
@@ -127,10 +130,10 @@ struct QuotaRing: View {
         ZStack {
             Circle().fill(palette.dark ? identity.opacity(0.105) : Color.white.opacity(0.48)).padding(7)
             if let value {
-                Circle().stroke(palette.track, lineWidth: 3)
+                Circle().stroke(palette.track, lineWidth: 3.5)
                 Circle().trim(from: 0, to: value / 100)
                     .stroke(AngularGradient(colors: [tint.opacity(palette.dark ? 0.68 : 0.88), tint, tint.opacity(0.92)], center: .center, startAngle: .degrees(0), endAngle: .degrees(360)),
-                        style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
                     .rotationEffect(.degrees(-90)).opacity(stale ? 0.45 : 1)
                     .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88), value: value)
             } else if provider.balance != nil {
@@ -146,18 +149,24 @@ struct QuotaRing: View {
                     .offset(x: diameter * 0.34, y: diameter * 0.34)
             }
         }.padding(2).frame(width: diameter, height: diameter)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(provider.name) \(value.map(QuotaFormatting.percent) ?? "未接入")\(provider.id == "agy" ? "，本周额度剩余" : "")")
     }
 }
 
 struct RailDetails: View {
     let provider: ProviderSnapshot
+    var keyStore: QuotaStore? = nil
+    var opensKeys: ((QuotaStore) -> Void)? = nil
     let now: Date
     let palette: Palette
     @State private var topUpIssue: String?
     // Low independent buckets (for example an exhausted Gemini 4 Argon weekly quota)
     // are shown first and in amber instead of being buried below healthy rows.
     private var secondaryWindows: [QuotaWindow] {
-        let rest = provider.windows.filter { $0.id != provider.primary?.id }
+        // AGY has no single primary window; the big number is a derived headline, so every
+        // observed bucket stays listed rather than hiding one behind it.
+        let rest = provider.id == "agy" ? provider.windows : provider.windows.filter { $0.id != provider.primary?.id }
         return rest.enumerated().sorted { left, right in
             let leftValue = left.element.usableRemaining(at: now)
             let rightValue = right.element.usableRemaining(at: now)
@@ -190,7 +199,8 @@ struct RailDetails: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(remainingText(provider, now: now)).font(.system(size: 32, weight: .medium, design: .rounded)).monospacedDigit()
-                Text(provider.balance != nil ? "可用余额" : "剩余额度").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.secondary)
+                Text(provider.balance != nil ? "可用余额" : provider.id == "agy" ? "本周额度剩余" : "剩余额度")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(palette.secondary)
             }
             if provider.refreshIssue != nil {
                 Button { PanelController.shared.showSettings() } label: {
@@ -218,6 +228,19 @@ struct RailDetails: View {
                 Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.id == "agy" ? provider.agySummary : provider.note)
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if provider.id == "agy", let weekly = provider.agyWeekly(at: now) {
+                // The big number is one pool, not a merged tank: say which one and what it is not.
+                // The period name itself belongs here, not in the heading — the heading above the
+                // number already says "本周额度剩余", so repeating it wastes a line of a 300 pt popover.
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("取数规则").font(.system(size: 12, weight: .medium))
+                    Text("按 " + weekly.label + " 周期取各分组的最低一档；组与周期之间没有官方换算，不与其他周期合并")
+                        .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 11).padding(.vertical, 9)
+                .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             if ProviderLinks.topUpURL(for: provider.id) != nil {
                 VStack(alignment: .leading, spacing: 5) {
@@ -249,6 +272,18 @@ struct RailDetails: View {
             if provider.id == "agy", provider.agyObservation == true, provider.windows.isEmpty, provider.agyIssues?.isEmpty != false {
                 Text("本次没有额度明细")
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
+            }
+            if provider.id == "deepseek", let store = keyStore, let opensKeys {
+                Button { opensKeys(store) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "key").font(.system(size: 10, weight: .semibold))
+                        Text("官网密钥管理").font(.system(size: 11, weight: .semibold))
+                    }.foregroundStyle(palette.ink)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(palette.accent.opacity(0.10), in: Capsule())
+                    .overlay(Capsule().stroke(palette.accent.opacity(0.32), lineWidth: 1))
+                }.buttonStyle(.plain)
+                    .help("在余量内打开 DeepSeek 官方密钥页；创建由你完成，保存只写本机钥匙串")
             }
             if !secondaryWindows.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -331,15 +366,17 @@ struct RailNode: View {
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: remainingText(provider, now: now))
-                HStack(spacing: 3) {
-                    Text(provider.id == "agy" && provider.freshness(at: now) == "RESET_PENDING" ? "重置待确认" : provider.name).font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(palette.ink.opacity(0.84))
-                    let period = compactPeriod(provider)
-                    if !period.isEmpty {
-                        Text(period).font(.system(size: 7, weight: .medium))
-                            .foregroundStyle(palette.secondary)
-                    }
-                }.lineLimit(1)
+                // Name only: the period tag moved to a second line, where "Antigravity" and
+                // "本周" both fit without truncating the provider name.
+                Text(provider.id == "agy" && provider.freshness(at: now) == "RESET_PENDING" ? "重置待确认" : provider.name)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(palette.ink.opacity(0.84))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                let period = compactPeriod(provider)
+                if !period.isEmpty {
+                    Text(period).font(.system(size: 7, weight: .medium))
+                        .foregroundStyle(palette.secondary).lineLimit(1)
+                }
             }.padding(.vertical, 1).frame(width: 64).foregroundStyle(palette.ink)
                 .background(palette.ink.opacity(hovering || showDetails ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 18))
                 .contentShape(Rectangle())
@@ -349,7 +386,7 @@ struct RailNode: View {
             .help("\(provider.name) · \(remainingText(provider, now: now)) · \(railStatus(provider, now: now))\(helpSuffix)，点击查看详情")
             .accessibilityLabel("\(provider.name)，\(remainingText(provider, now: now))，\(compactPeriod(provider))，\(railStatus(provider, now: now))\(accessibilitySuffix)")
             .popover(isPresented: $showDetails, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
-                RailDetails(provider: provider, now: now, palette: palette)
+                RailDetails(provider: provider, keyStore: PanelController.shared.keyStore, opensKeys: { DeepSeekKeysWindowController.shared.show(store: $0) }, now: now, palette: palette)
             }
             .onChange(of: showDetails) { _, open in PanelController.shared.holdOpen(open) }
     }

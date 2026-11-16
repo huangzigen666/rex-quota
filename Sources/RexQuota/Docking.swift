@@ -56,6 +56,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
     private var window: DesktopPanel?
     private var settingsWindow: NSWindow?
     private var store: QuotaStore?
+    var keyStore: QuotaStore? { store }
     private var screen: NSScreen?
     private var centerY: CGFloat = 0
     private var railSize = NSSize(width: 88, height: 528)
@@ -432,7 +433,7 @@ struct MenuProviderDetails: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
             if let provider = store.displaySnapshot.providers.first(where: { $0.id == id }) {
-                RailDetails(provider: provider, now: ProcessInfo.processInfo.arguments.contains("--offline-agy") ? store.offlineUIClock ?? context.date : context.date, palette: Palette(dark: dark))
+                RailDetails(provider: provider, keyStore: store, opensKeys: { DeepSeekKeysWindowController.shared.show(store: $0) }, now: ProcessInfo.processInfo.arguments.contains("--offline-agy") ? store.offlineUIClock ?? context.date : context.date, palette: Palette(dark: dark))
             }
         }
     }

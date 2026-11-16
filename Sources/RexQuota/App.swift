@@ -27,7 +27,17 @@ final class QuotaStore: ObservableObject {
     private var generation = 0
     private var sleeping = false
     private var running = false
-    init() {
+    private var deepSeekRevision = DeepSeekKeyRevision()
+    private var testReader: (@Sendable (String) async -> ProviderSnapshot)?
+    private var testSave: ((String) -> Bool)?
+    private var isolatedKeyCheck = false
+    init(keyCheckDirectory: URL? = nil, reader: (@Sendable (String) async -> ProviderSnapshot)? = nil, save: ((String) -> Bool)? = nil) {
+        if let keyCheckDirectory {
+            stateDirectory = keyCheckDirectory
+            snapshotURL = keyCheckDirectory.appendingPathComponent("snapshot.json")
+            isolatedKeyCheck = true; testReader = reader; testSave = save
+            return
+        }
         let args = ProcessInfo.processInfo.arguments
         if (args.contains("--verify-agy-ui") || args.contains("--verify-agy-ui-followup")) && !args.contains("--offline-agy") {
             fputs("AGY UI verification requires --offline-agy\n", stderr)
@@ -135,12 +145,13 @@ final class QuotaStore: ObservableObject {
     }
     private func modeChanged() {
         stopTasks()
+        flushDeepSeekRefresh()
         guard running, !demo, !sleeping else { return }
         // One coalesced timer, no per-provider permanent process or animation loop.
         scheduler = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                self.checkAntigravityModelChange()
+                if !self.isolatedKeyCheck { self.checkAntigravityModelChange() }
                 self.begin(ids: self.ledger.ready(at: Date()))
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
@@ -148,16 +159,26 @@ final class QuotaStore: ObservableObject {
     }
     private func begin(ids: [String]) {
         guard operation == nil, !demo, !sleeping, !ids.isEmpty, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
-        do { try ensureDirectory() } catch { message = "本机缓存目录不可写，未开始读取"; return }
+        let read: @Sendable (String) async -> ProviderSnapshot
+        if let testReader { read = testReader }
+        else if isolatedKeyCheck { return }
+        else {
+            do { try ensureDirectory() } catch { message = "本机缓存目录不可写，未开始读取"; return }
+            let client = ProviderClient(stateDirectory: stateDirectory, proxy: proxy)
+            read = { await client.read($0) }
+        }
         busy = true; message = nil
         generation += 1; let token = generation
-        let client = ProviderClient(stateDirectory: stateDirectory, proxy: proxy)
-        operation = Task { [weak self] in
+        let revision = deepSeekRevision.value
+        let operation = Task { @MainActor [weak self] in
             await withTaskGroup(of: ProviderSnapshot.self) { group in
-                for id in ids { group.addTask { await client.read(id) } }
+                for id in ids { group.addTask { await read(id) } }
                 for await result in group {
                     guard !Task.isCancelled, let self, self.generation == token else { group.cancelAll(); continue }
-                    if result.id == "agy" { self.checkAntigravityModelChange() }
+                    // A save may land while this read is in flight; its balance belongs to
+                    // the previous key and must not be shown for the new one.
+                    if result.id == "deepseek", !self.deepSeekRevision.accepts(revision) { continue }
+                    if result.id == "agy", !self.isolatedKeyCheck { self.checkAntigravityModelChange() }
                     self.ledger.accept(result, at: Date())
                     self.snapshot = QuotaSnapshot(providers: self.ledger.providers)
                     self.saveSnapshot()
@@ -165,7 +186,10 @@ final class QuotaStore: ObservableObject {
             }
             guard let self, self.generation == token else { return }
             self.busy = false; self.operation = nil
+            self.flushDeepSeekRefresh()
         }
+        self.operation = operation
+        if ids.contains("deepseek") { deepSeekRevision.didStart(accepting: revision) }
     }
     private struct Preferences: Codable { var theme: Int; var proxy: String; var automaticUpdates: Bool? }
     private func ensureDirectory() throws {
@@ -178,18 +202,59 @@ final class QuotaStore: ObservableObject {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
     private func savePreferences() {
+        guard !isolatedKeyCheck else { return }
         guard !ProcessInfo.processInfo.arguments.contains("--render-previews"), !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         do { try write(Preferences(theme: theme, proxy: proxy, automaticUpdates: automaticUpdates), to: stateDirectory.appendingPathComponent("preferences.json")) }
         catch { settingsMessage = "外观、连接与更新设置未能保存" }
     }
     private func saveSnapshot() {
+        guard !isolatedKeyCheck else { return }
         guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         var persisted = snapshot
         persisted.providers = persisted.providers.map { $0.id == "agy" ? QuotaSnapshot.disconnected.providers[2] : $0 }
         do { try write(persisted, to: snapshotURL) }
         catch { message = "本次值已显示，本机缓存未能保存" }
     }
-    func saveConnection(key: String, proxy proposed: String) {
+    enum KeySaveFailure: Error { case invalid, storage, unavailable }
+    func saveDeepSeekKey(_ raw: String) -> Result<Void, KeySaveFailure> {
+        guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return .failure(.unavailable) }
+        guard let key = DeepSeekKeyPolicy.normalizedKey(raw) else { return .failure(.invalid) }
+        let saved: Bool
+        if let testSave { saved = testSave(key) }
+        else if isolatedKeyCheck { return .failure(.unavailable) }
+        else { saved = Credentials.saveDeepSeek(key) }
+        guard saved else { return .failure(.storage) }
+        deepSeekRevision.didSave()
+        ledger.invalidateDeepSeek(at: Date())
+        snapshot = QuotaSnapshot(providers: ledger.providers)
+        saveSnapshot()
+        flushDeepSeekRefresh()
+        return .success(())
+    }
+    private var drainScheduled = false
+    private func flushDeepSeekRefresh() {
+        guard operation == nil, !demo, !sleeping, deepSeekRevision.pending else { return }
+        guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
+        _ = deepSeekRevision.takePending()
+        begin(ids: ["deepseek"])
+        if operation == nil {
+            deepSeekRevision.requestRefresh()
+            // Nothing can start right now (for example the cache directory is unwritable);
+            // retry on a bounded delay instead of silently dropping the new key's refresh.
+            scheduleDrainRetry()
+        }
+    }
+    private func scheduleDrainRetry() {
+        guard !drainScheduled, running else { return }
+        drainScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self else { return }
+            self.drainScheduled = false
+            self.flushDeepSeekRefresh()
+        }
+    }
+    func saveProxy(_ proposed: String) {
         guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         let address = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
         if !address.isEmpty {
@@ -198,13 +263,8 @@ final class QuotaStore: ObservableObject {
                 settingsMessage = "代理格式应为 http://主机:端口，不含账号或路径"; return
             }
         }
-        let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !secret.isEmpty {
-            guard secret.count >= 10, secret.count <= 4096, !secret.contains(where: { $0.isWhitespace || $0.isNewline }), Credentials.saveDeepSeek(secret) else {
-                settingsMessage = "密钥未能保存到本机钥匙串"; return
-            }
-        }
-        proxy = address; settingsMessage = "设置已保存；密钥不会出现在文件或日志中"
+        guard !isolatedKeyCheck else { return }
+        proxy = address; settingsMessage = "代理设置已保存；不更改 API Key"
         stopTasks(); if running { modeChanged() }; refresh()
     }
 }
@@ -253,7 +313,7 @@ func remainingText(_ p: ProviderSnapshot, now: Date) -> String {
     if let balance = p.balance {
         return (p.currency == "CNY" ? "¥" : p.currency == "USD" ? "$" : "") + balance
     }
-    return p.primary?.usableRemaining(at: now).map(QuotaFormatting.percent) ?? "—"
+    return p.headlineRemaining(at: now).map(QuotaFormatting.percent) ?? "—"
 }
 
 struct ProviderRow: View {
@@ -309,12 +369,19 @@ struct ProviderRow: View {
                     Spacer(minLength: 8)
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(remainingText(provider, now: now)).font(.system(size: 24, weight: .medium, design: .rounded)).monospacedDigit()
-                            .foregroundStyle((provider.primary?.usableRemaining(at: now) ?? 100) < 15 ? Color.orange : palette.ink)
-                        Text(provider.balance != nil ? "可用余额" : "剩余额度").font(.system(size: 9)).foregroundStyle(palette.secondary)
+                            .foregroundStyle((provider.headlineRemaining(at: now) ?? 100) < 15 ? Color.orange : palette.ink)
+                        Text(provider.balance != nil ? "可用余额" : provider.id == "agy" ? "剩余 · 本周" : "剩余额度").font(.system(size: 9)).foregroundStyle(palette.secondary)
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if let window = provider.primary, let remaining = window.usableRemaining(at: now) {
+            if let weekly = provider.id == "agy" ? provider.agyWeekly(at: now) : nil {
+                // One named pool instead of an arc for a pool that is not shared.
+                HStack(spacing: 5) {
+                    Text("本周额度 · 组内最低 · " + weekly.label)
+                    Spacer(minLength: 0)
+                    Text(freshLabel).foregroundStyle(state == "STALE" ? Color.orange : palette.secondary)
+                }.font(.system(size: 9)).foregroundStyle(palette.secondary)
+            } else if let window = provider.primary, let remaining = window.usableRemaining(at: now) {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule().fill(palette.track)
@@ -465,8 +532,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let store = Self.store {
-            PanelController.shared.show(store: store)
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--offline-deepseek-keys") {
+                Task { @MainActor in
+                    do { try await verifyDeepSeekKeys(store: store); exit(0) }
+                    catch { print("FAIL: offline DeepSeek keys: \(error)"); exit(1) }
+                }
+                return
+            }
+            PanelController.shared.show(store: store)
             if arguments.contains("--offline-agy") {
                 if arguments.contains("--verify-agy-ui") || arguments.contains("--verify-agy-ui-followup") {
                     Task { @MainActor in
@@ -493,6 +567,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task { @MainActor in
                     do { try await PanelController.shared.verifyWidget(); exit(0) }
                     catch { print("Widget verification failed: \(error)"); exit(1) }
+                }
+            } else if arguments.contains("--verify-key-window") {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    let controller = DeepSeekKeysWindowController.shared
+                    // Synthesized page: the check must not reach the real platform.
+                    controller.show(localPage: "<html><body><h1>official key page stand-in</h1></body></html>",
+                                    save: { _ in false }, external: { false })
+                    try? await Task.sleep(for: .milliseconds(800))
+                    guard let window = controller.window, window.isVisible, let model = controller.model else {
+                        print("FAIL: DeepSeek key window did not open"); exit(1)
+                    }
+                    let pass = model.isSynthetic && model.draft.input.isEmpty
+                        && model.browser.decision(url: URL(string: "https://evil.test/"), isDownload: false, isPopup: false).isCancel
+                    controller.release()
+                    guard pass, controller.window == nil else {
+                        print("FAIL: key window accepted state it must block"); exit(1)
+                    }
+                    print("PASS: DeepSeek key window opens, renders, blocks non-official navigation and releases")
+                    exit(0)
                 }
             } else if arguments.contains("--verify-connections-window") || arguments.contains("--verify-settings-window") {
                 Task { @MainActor in
@@ -665,6 +759,28 @@ struct RexQuotaApp: App {
         if (arguments.contains("--verify-agy-ui") || arguments.contains("--verify-agy-ui-followup")) && !arguments.contains("--offline-agy") {
             fputs("AGY UI verification requires --offline-agy\n", stderr)
             exit(2)
+        }
+        if arguments.contains("--verify-deepseek-keys") || arguments.contains("--offline-deepseek-keys") {
+            guard arguments.contains("--verify-deepseek-keys"), arguments.contains("--offline-deepseek-keys"),
+                  !arguments.contains("--offline-agy"),
+                  let index = arguments.firstIndex(of: "--state-directory"), arguments.indices.contains(index + 1),
+                  !arguments[index + 1].hasPrefix("--"),
+                  arguments.dropFirst().enumerated().allSatisfy({ offset, arg in offset + 1 == index + 1 || ["--offline-deepseek-keys", "--verify-deepseek-keys", "--state-directory"].contains(arg) }) else {
+                fputs("offline DeepSeek verification requires only --offline-deepseek-keys --verify-deepseek-keys --state-directory <new artifacts directory>\n", stderr)
+                exit(2)
+            }
+            let url = URL(fileURLWithPath: arguments[index + 1]).standardizedFileURL
+            guard (try? FileManager.default.attributesOfItem(atPath: url.path)) == nil,
+                  (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) == nil,
+                  url.resolvingSymlinksInPath().path.hasPrefix(projectRoot.appendingPathComponent("artifacts").resolvingSymlinksInPath().path + "/") else {
+                fputs("DeepSeek verification output must be a new ordinary directory beneath artifacts\n", stderr)
+                exit(2)
+            }
+            do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+            catch { fputs("cannot create isolated output directory\n", stderr); exit(2) }
+            let check = QuotaStore(keyCheckDirectory: url, reader: DeepSeekKeysFixture.reader, save: DeepSeekKeysFixture.save)
+            _store = StateObject(wrappedValue: check); AppDelegate.store = check
+            return
         }
         if !arguments.contains("--offline-agy"), arguments.contains("--import-deepseek-key-from-env") || arguments.contains("--import-deepseek-key-from-file") {
             exit(importDeepSeekKey(arguments: arguments))
