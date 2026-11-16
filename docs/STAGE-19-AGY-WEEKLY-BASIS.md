@@ -43,6 +43,15 @@ UI 输出必须使用新的项目内普通目录，不支持软链；验收参�
 
 ZIP封定后更新对外安装脚本pin，不反复重包以追逐自引用哈希。公网安装与下载页同步在发布后另行记录。
 
+## 线上读回（2026-11-16）
+
+- 源码合入：`abca889`（PR #5，merge 到 main）；网站提交 `673cb8d` 推送后 Vercel 部署状态为 success。
+- `https://www.huanghao.ink/tools/` 显示 v0.5.5、build 19、SHA-256 `9e8643c5…e803`、2.99 MiB（3,135,447 字节）与 v0.5.5 特性文案。
+- `https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json`：version `0.5.5`、build `19`、size `3135447`、sha256 与本地发布包一致。
+- `https://www.huanghao.ink/install-rexquota.sh` 与仓库 `scripts/install.sh` 的 SHA-256 同为 `acedfd4729a33c75219e147d6dd284ac495e3f10ce094191a21e9e146951234c`，pin 为 `0.5.5` / `9e8643c5…e803`。
+- 从公网实际下载 ZIP：3,135,447 字节、SHA-256 一致；解包后版本 0.5.5 / build 19，含 arm64 与 x86_64，严格签名校验通过。
+- `REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs`：18/18 通过，真实公网 HTTPS 下载与隔离安装校验通过。
+
 ## 限制
 
 “本周额度作为主值”是显示约定，不是额度换算：它不代表 5 小时额度可借用，也不代表组间共享。没有重新核验各套餐、试用或精确模型权限；配置模型仍然只表示配置内容。
