@@ -81,9 +81,22 @@ test('unsupported OS stops before downloading', (t) => {
 test('running app is not replaced', { skip: process.platform !== 'darwin' }, (t) => {
   const f = fixture(t);
   f.previous();
-  f.mock('pgrep', 'exit 0');
-  assert.match(f.run().stderr, /仍在运行/);
+  // The process reports the destination we are about to replace.
+  f.mock('pgrep', 'printf "4242\\n"; exit 0');
+  f.mock('ps', `printf '%s\\n' "${join(f.destination, 'Contents/MacOS/RexQuota')}"; exit 0`);
+  assert.match(f.run().stderr, /正在从 .*运行，请先退出/);
   assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+});
+
+test('a copy running from another directory does not block install', { skip: process.platform !== 'darwin' }, (t) => {
+  const f = fixture(t);
+  f.previous();
+  f.mock('pgrep', 'printf "4242\\n"; exit 0');
+  f.mock('ps', `printf '%s\\n' "${join(f.dir, 'elsewhere/Other.app/Contents/MacOS/RexQuota')}"; exit 0`);
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(f.destination, 'old-version-marker')), false);
+  f.noTemporaryFiles();
 });
 
 test('a symbolic-link destination is not followed', { skip: process.platform !== 'darwin' }, (t) => {

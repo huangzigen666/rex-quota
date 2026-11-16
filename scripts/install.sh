@@ -94,13 +94,21 @@ main() {
     legacy_destination=""
   fi
 
+  # Only a copy running from the destination we are about to replace is a problem:
+  # replacing it in place would leave the process reading an unmounted binary.
+  # A copy running from another directory is none of our business.
   ensure_not_running() {
-    local process_status=0
-    pgrep -x RexQuota >/dev/null 2>&1 || process_status=$?
-    [[ "$process_status" == 1 ]] || {
-      [[ "$process_status" == 0 ]] && fail "余量仍在运行，请先退出后重新执行安装命令。"
-      fail "无法确认余量是否在运行，请检查进程访问权限。"
+    local running pid executable
+    running="$(pgrep -x RexQuota 2>/dev/null)" || {
+      [[ "$?" == 1 ]] || fail "无法确认余量是否在运行，请检查进程访问权限。"
+      return 0
     }
+    for pid in $running; do
+      executable="$(ps -o comm= -p "$pid" 2>/dev/null)" || continue
+      case "$executable" in
+        "${destination%/}"/*) fail "余量正在从 ${destination} 运行，请先退出后重新执行安装命令。" ;;
+      esac
+    done
   }
   if [[ -n "$wait_pid" ]]; then
     local waited=0
