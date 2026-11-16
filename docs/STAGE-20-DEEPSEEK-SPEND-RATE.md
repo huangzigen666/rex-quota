@@ -37,6 +37,15 @@
 
 公网 HTTPS 安装测试在部署前为 404，不计为通过；部署后另行记录。
 
+## 线上读回（2026-11-16）
+
+- 源码合入：`c55f56d`（PR #6，merge 到 main）；网站提交 `a5e55e6` 推送后 Vercel 部署状态为 success。
+- `https://www.huanghao.ink/tools/` 显示 v0.5.6、build 20、SHA-256 `021d9dfb…584256`、3.01 MiB（3,152,326 字节）与 v0.5.6 特性文案。
+- `https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json`：version `0.5.6`、build `20`、size `3152326`、sha256 与本地发布包一致。
+- `https://www.huanghao.ink/install-rexquota.sh` 与仓库 `scripts/install.sh` 的 SHA-256 同为 `d6fb3d1fd5515a3b3338022e2fe2675c69ea32ff5ce87af79a85a15d12553a24`，pin 为 `0.5.6` / `021d9dfb…584256`。
+- 从公网实际下载 ZIP：3,152,326 字节、SHA-256 一致；解包后版本 0.5.6 / build 20，严格签名校验通过。
+- `REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs`：18/18 通过，真实公网 HTTPS 下载与隔离安装校验通过。
+
 ## 限制
 
 消耗速度只反映余额变化，不区分具体模型与缓存命中；一次大额调用会让短线日均偏高，观测期越长越稳定。读数依赖应用保持运行与余额刷新成功，应用未运行期间的空档不计入。未在真实账户的长期使用上核验，无法确认与实际账单完全一致。
