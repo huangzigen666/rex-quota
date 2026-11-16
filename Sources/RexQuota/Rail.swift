@@ -178,6 +178,14 @@ struct RailDetails: View {
         }.map(\.element)
     }
     private var lowSummary: String? { lowQuotaSummary(provider, now: now) }
+    /// Spend rate from recorded balances. Says "观察中" while there is no usable
+    /// interval, so a single reading is never shown as a rate.
+    private var deepSeekSpendLine: String {
+        let symbol = provider.currency == "USD" ? "$" : "¥"
+        guard let spend = keyStore?.deepSeekSpend else { return "消耗速度：观察中，需要至少两次不同余额的读数" }
+        if spend.isFlat { return "消耗速度：近 \(Int(spend.observedDays.rounded())) 天余额未变动" }
+        return "消耗速度：约 \(BalanceHistory.spendDescription(spend, symbol: symbol)) · 依据 \(spend.readingCount) 次余额读数"
+    }
     // A popover cannot rely on whatever wallpaper is behind the glass. This keeps the
     // native frosted blur but pins the surface tone so grey text has a stable contrast.
     private var surface: some View {
@@ -226,6 +234,13 @@ struct RailDetails: View {
                 }
             } else {
                 Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.id == "agy" ? provider.agySummary : provider.note)
+                    .font(.system(size: 11)).foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if provider.id == "deepseek" {
+                // A rate from recorded balances, never a token estimate: the official
+                // endpoint reports money only, so any token figure would be fabricated.
+                Text(deepSeekSpendLine)
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -265,6 +265,69 @@ struct QuotaTests {
         ledger.accept(QuotaParsing.unavailable("agy", status: "ERROR", note: "offline"), at: now)
         try expect(ledger.providers[0].windows.isEmpty && ledger.providers[0].observedAt == nil, "unknown account failure never refills old values")
     }
+    /// A spend rate must come from balance drops only. A top-up is not negative
+    /// consumption, and a single reading must not be reported as a rate.
+    func testBalanceSpendSkipsTopUpsAndShortIntervals() throws {
+        let day: TimeInterval = 86400
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        func reading(_ days: Double, _ amount: Double) -> BalanceReading {
+            BalanceReading(at: start.timeIntervalSince1970 + days * day, amount: amount)
+        }
+
+        try expect(BalanceHistory.spend([reading(0, 10)], at: start.addingTimeInterval(day)) == nil, "one reading is not a rate")
+        try expect(BalanceHistory.spend([reading(0, 10), reading(1, 8)], at: start.addingTimeInterval(day))?.amountPerDay ?? 0 == 2, "two readings give a daily rate")
+
+        // 10 -> 8 over a day, then a top-up back to 12: only the first drop counts.
+        let withTopUp = [reading(0, 10), reading(1, 8), reading(2, 12)]
+        let spend = BalanceHistory.spend(withTopUp, at: start.addingTimeInterval(2 * day))
+        try expect(spend?.amountPerDay == 2, "top-up segment must be skipped, not counted as negative spend")
+        try expect(spend?.skippedSegments == 1, "the top-up is reported as a skipped segment")
+
+        // Two readings inside the sampling interval cannot prove a daily rate.
+        let tooClose = [reading(0, 10), BalanceReading(at: start.timeIntervalSince1970 + 60, amount: 9)]
+        try expect(BalanceHistory.spend(tooClose, at: start.addingTimeInterval(day)) == nil, "a short interval is not a rate")
+
+        // Isolates the per-segment guard: a long span made only of short hops must not
+        // count any of them, otherwise a burst of rapid readings skews the mean.
+        let hops = (0...24).map { BalanceReading(at: start.timeIntervalSince1970 + Double($0) * 3600, amount: 100 - Double($0) * 0.1) }
+        try expect(BalanceHistory.spend(hops, at: start.addingTimeInterval(day)) == nil, "short hops are not individually measurable")
+
+        // A flat balance reads as "no movement", never as a confident zero rate.
+        let flat = BalanceHistory.spend([reading(0, 10), reading(3, 10)], at: start.addingTimeInterval(3 * day))
+        try expect(flat?.isFlat == true, "flat balance is flagged, not silently zero")
+        try expect(flat.map { BalanceHistory.spendDescription($0, symbol: "¥") }?.contains("未变动") == true, "flat balance is described as unchanged")
+
+        // Recording repeats within the sampling interval must not inflate the history.
+        var history: [BalanceReading] = []
+        history = BalanceHistory.appending(history, amount: 10, at: start)
+        history = BalanceHistory.appending(history, amount: 10, at: start.addingTimeInterval(600))
+        try expect(history.count == 1, "a repeated amount inside the interval is not recorded twice")
+        // A cached value followed by a fresh one seconds later is one observation:
+        // the newer amount replaces the older instead of becoming a second sample.
+        history = BalanceHistory.appending(history, amount: 9.7, at: start.addingTimeInterval(601))
+        try expect(history.count == 1 && history.first?.amount == 9.7, "a changed amount inside the interval replaces the stale one")
+        history = BalanceHistory.appending(history, amount: 9, at: start.addingTimeInterval(day))
+        try expect(history.count == 2, "a changed amount after the interval is recorded")
+        // Replacing must not create a zero-length segment that a later read treats as spend:
+        // the only measurable drop is the replaced 9.7 down to 9 over roughly a day.
+        let clean = BalanceHistory.spend(history, at: start.addingTimeInterval(day))?.amountPerDay ?? -1
+        try expect(abs(clean - 0.7) < 0.01, "replaced readings give one clean segment, got \(clean)")
+    }
+
+    /// Prints the user-facing spend strings so the copy can be reviewed, not just the math.
+    func testBalanceSpendCopy() throws {
+        let d: TimeInterval = 86400
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func r(_ days: Double, _ amount: Double) -> BalanceReading { BalanceReading(at: start.timeIntervalSince1970 + days * d, amount: amount) }
+        func line(_ readings: [BalanceReading]) -> String {
+            guard let s = BalanceHistory.spend(readings, at: start.addingTimeInterval(3 * d)) else { return "观察中" }
+            return BalanceHistory.spendDescription(s, symbol: "¥")
+        }
+        print("copy single: \(line([r(0, 3.41)]))")
+        print("copy steady: \(line([r(0, 5), r(2, 4.58)]))")
+        print("copy flat:   \(line([r(0, 3.41), r(3, 3.41)]))")
+    }
+
     func testAgySiteEvidence(_ file: String) throws {
         struct Evidence: Decodable {
             let evidenceKind: String
@@ -398,6 +461,8 @@ struct QuotaTests {
         try checks.testFiveHourChosenByDurationNotPosition()
         try checks.testSnapshotBecomesStaleEvenWithoutUIRefresh()
         try checks.testCurrencyCannotBeConfusedWithAllowance()
+        try checks.testBalanceSpendSkipsTopUpsAndShortIntervals()
+        try checks.testBalanceSpendCopy()
         try checks.testNativeParsers()
         try checks.testAgyGemini4ArgonGroup()
         try checks.testAgyObservationLifecycle()
@@ -410,6 +475,6 @@ struct QuotaTests {
         try checks.testRefreshLedger()
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("17 Swift check groups passed (domain, parsers, AGY overview/lifecycle, AGY headline, provider links, DeepSeek key flow, reset format, updates, ledger, warnings, child transport).")
+        print("19 Swift check groups passed (domain, parsers, AGY overview/lifecycle, AGY headline, provider links, DeepSeek key flow, DeepSeek balance spend/copy, reset format, updates, ledger, warnings, child transport).")
     }
 }
