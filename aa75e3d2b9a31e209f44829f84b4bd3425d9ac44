@@ -1,0 +1,23 @@
+提交消息为字面 "..."，以下为实际变更说明。
+
+安装器修复：包内副本不再靠内容字符串判断是否跳过哈希校验。
+
+此前 install.sh 用 expected_sha256 == "PENDING_RELEASE_HASH" 来判定"这是包内副本"，
+导致调用方显式传入任意 --sha256 值（含坏值）都会被静默放过。0.5.6 的发布 ZIP 里
+那份带哨兵的包内脚本还是手工补丁，14 个历史发布包中仅此一版含该标记，无法由任何
+构建脚本复现。
+
+现在改为：仓库 install.sh 保持 pristine，新增 scripts/bundle-installer.sh 作为包内副本
+的唯一生成路径，生成的副本仅比仓库脚本多一行 local bundled_mode=1。install.sh 新增
+--bundled 参数，跳过哈希的条件为 bundled_mode == 1 且调用方未传 --sha256；显式传入
+--sha256 时一律校验。三处打包脚本（build-release.sh、build-app.sh、notarize.sh）均改为
+调用 bundle-installer.sh。
+
+验证：node --test Tests/installer.test.mjs 共 22 项、21 过 1 跳过（跳过项需
+REXQUOTA_TEST_NETWORK=1）。新增 3 个用例：bundle-installer.sh 生成的副本与仓库脚本逐行
+比对仅差 bundled_mode 一行；--bundled 可无哈希安装；--bundled 加显式坏哈希被拒。
+端到端实测生成的包内脚本装出 0.5.6/build 20，加 --sha256 000... 时报
+"包 SHA-256 不匹配" 且不修改已有安装。
+
+遗留未修：scripts/install.sh 的 ensure_not_running 不区分安装目标目录，本机任何
+RexQuota 进程在跑都会拒绝安装，多副本场景会误拒。
