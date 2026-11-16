@@ -25,4 +25,17 @@ public enum QuotaFormatting {
         guard let value else { return "—" }
         return String(format: "%.0f%%", value)
     }
+
+    /// Short period name for a bucket window, used beside a constrained value.
+    public static func periodLabel(_ minutes: Int) -> String {
+        switch minutes {
+        case 300: return "5 小时"
+        case 1440: return "每日"
+        case 10080: return "本周"
+        default:
+            if minutes >= 1440 { return "\(minutes / 1440) 天" }
+            if minutes >= 60 { return "\(minutes / 60) 小时" }
+            return "\(minutes) 分钟"
+        }
+    }
 }

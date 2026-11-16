@@ -112,7 +112,11 @@ func verifyOfflineAgyUI(store: QuotaStore) async throws {
         ("S09", "before", [group("重置对照", [bucket("expires", 0.73, reset: t0.timeIntervalSince1970 + 10), bucket("normal", 0.61)])], nil, 0),
         ("S09", "after", [group("重置对照", [bucket("expires", 0.73, reset: t0.timeIntervalSince1970 + 10), bucket("normal", 0.61)])], nil, 11),
         ("S10", "mixed", [group("入口一致", [bucket("disabled", 0.83, disabled: true), bucket("enabled", 0.61)])], nil, 0),
-        ("S10", "empty", [], nil, 0)
+        ("S10", "empty", [], nil, 0),
+        // Both periods present: the rail must show the weekly pool (33%), never the 5h 64%,
+        // and the Argon 48% week must not be averaged in.
+        ("S11", "weekly", [group("Gemini Models", [bucket("5h", 0.64, period: "5h"), bucket("week", 0.33)]),
+                            group("Gemini 4 Argon", [bucket("argon", 0.48)])], "Gemini 4 Argon (High)", 0)
     ]
     for dark in (followup ? [true] : [false, true]) {
         store.theme = dark ? 2 : 1

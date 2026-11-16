@@ -282,6 +282,94 @@ struct QuotaTests {
         if !keys.isEmpty { violations.append("unverified AGY applicability/access produces proactive warning candidates") }
         try expect(violations.isEmpty, violations.joined(separator: "; "))
     }
+    func testDeepSeekKeysFlow() throws {
+        for url in ["https://platform.deepseek.com/api_keys", "https://platform.deepseek.com/sign_in", "https://platform.deepseek.com:443/api_keys"] {
+            try expect(DeepSeekKeyPolicy.allows(URL(string: url)), "official HTTPS navigation allowed")
+        }
+        // Percent-encoded delimiters that URL parsing decodes into host or splits as userinfo,
+        // plus the common non-official navigation shapes.
+        for text in ["https://platform.deepseek.com%2f.evil.com/", "https://platform.deepseek.com%2f@evil.com/",
+                     "https://evil.com%2f@platform.deepseek.com/", "https://platform.deepseek.com%2F@evil.com/",
+                     "https://platform.deepseek.com%5c@evil.com/",
+                     "http://platform.deepseek.com/api_keys", "https://platform.deepseek.com.evil.test/",
+                     "https://user@platform.deepseek.com/", "https://platform.deepseek.com:444/",
+                     "https://deepseek.com/", "file:///tmp/x", "javascript:alert(1)"] {
+            if let parsed = URL(string: text) {
+                try expect(!DeepSeekKeyPolicy.allows(parsed), "nonofficial navigation blocked: \(text)")
+            }
+        }
+        var writes = 0
+        var draft = DeepSeekKeyDraft()
+        draft.input = "sk-synthetic-test-12345"
+        try expect(draft.requestConfirmation(), "valid draft requires explicit confirmation")
+        draft.cancel()
+        try expect(draft.input.isEmpty && !draft.awaitingConfirmation, "cancel clears secret")
+        draft.input = "sk-synthetic-test-12345"
+        try expect(!draft.confirm(save: { _ in writes += 1; return true }), "unconfirmed save forbidden")
+        try expect(writes == 0, "no storage call without confirmation")
+        _ = draft.requestConfirmation()
+        try expect(!draft.confirm(save: { _ in writes += 1; return false }) && !draft.input.isEmpty, "save failure retains draft for manual retry")
+        _ = draft.requestConfirmation()
+        try expect(draft.confirm(save: { _ in writes += 1; return true }) && draft.input.isEmpty, "success clears draft")
+        try expect(!draft.confirm(save: { _ in writes += 1; return true }) && writes == 2, "duplicate confirm cannot save twice")
+        var ledger = RefreshLedger()
+        let old = ProviderSnapshot(id: "deepseek", name: "DeepSeek", status: "LIVE", source: "synthetic", observedAt: 1000, balance: "19.00", currency: "CNY")
+        ledger.accept(old, at: now)
+        ledger.invalidateDeepSeek(at: now)
+        ledger.accept(QuotaParsing.unavailable("deepseek", status: "NEEDS_AUTH", note: "synthetic"), at: now)
+        try expect(ledger.providers.first { $0.id == "deepseek" }?.balance == nil, "new key failure cannot expose previous account balance")
+        var revision = DeepSeekKeyRevision()
+        let first = revision.value
+        revision.didSave()
+        try expect(!revision.accepts(first) && revision.pending, "old response invalidated")
+        revision.didSave()
+        try expect(revision.takePending() && !revision.takePending(), "consecutive saves coalesce")
+        revision.didStart(accepting: revision.value)
+        try expect(!revision.pending, "a refresh that starts for the current key clears pending")
+    }
+    func testAgyHeadlineUsesTightestPeriod() throws {
+        func agy(_ windows: [QuotaWindow]) -> ProviderSnapshot {
+            ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "synthetic", observedAt: now.timeIntervalSince1970, windows: windows)
+        }
+        func headline(_ snapshot: ProviderSnapshot) throws -> ProviderSnapshot.Headline {
+            guard let value = snapshot.agyHeadline(at: now) else { throw CheckFailure(message: "expected an AGY headline") }
+            return value
+        }
+        let five = QuotaWindow(id: "a", label: "Gemini Models · 5 小时", remainingPercent: 64, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 600)
+        let week = QuotaWindow(id: "b", label: "Gemini Models · 本周", remainingPercent: 34, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400)
+        let argon = QuotaWindow(id: "c", label: "Gemini 4 Argon · 本周", remainingPercent: 48, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400)
+        let weakest = try headline(agy([five, week, argon]))
+        try expect(weakest.value == 34 && weakest.windowMinutes == 10080, "the tightest week bucket is the headline")
+        try expect(agy([five, week, argon]).agyWeekly(at: now)?.value == 34, "the weekly pool is the display basis")
+        try expect(agy([five, week, argon]).headlineRemaining(at: now) == 34, "the weekly pool drives the rail value")
+        let tightFive = QuotaWindow(id: "d", label: "Gemini Models · 5 小时", remainingPercent: 11, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 600)
+        try expect(agy([tightFive, week]).agyHeadline(at: now)?.value == 11, "a tight short window wins")
+        // The rail shows the weekly pool only: a nearly empty 5h window is reported on the
+        // detail note but must not silently swap the number's meaning under the same label.
+        try expect(agy([tightFive, week]).headlineRemaining(at: now) == 34, "the weekly pool, not the tightest period, feeds the rail")
+        try expect(agy([tightFive]).headlineRemaining(at: now) == nil, "no weekly bucket means no weekly basis")
+        // Per-period minimum first, then the tighter period: this is not a raw global minimum.
+        let healthyFive = QuotaWindow(id: "e", label: "5 小时", remainingPercent: 90, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 600)
+        let weakFive = QuotaWindow(id: "g", label: "另一组 5 小时", remainingPercent: 40, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 600)
+        let weakWeek = QuotaWindow(id: "f", label: "本周", remainingPercent: 30, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400)
+        let combined = try headline(agy([healthyFive, weakFive, weakWeek]))
+        try expect(combined.value == 30 && combined.windowMinutes == 10080, "period minimums are 40 and 30, so the week binds")
+        let disabled = QuotaWindow(id: "h", label: "停用", remainingPercent: 0, windowMinutes: 10080, disabled: true)
+        let expired = QuotaWindow(id: "i", label: "已过期", remainingPercent: 5, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 - 1)
+        let missing = QuotaWindow(id: "j", label: "缺值", windowMinutes: 10080)
+        try expect(agy([five, disabled, expired, missing]).agyHeadline(at: now)?.value == 64, "only usable buckets count")
+        try expect(agy([]).agyHeadline(at: now) == nil && agy([]).headlineRemaining(at: now) == nil, "no buckets means no headline")
+        try expect(agy([disabled]).agyHeadline(at: now) == nil, "a disabled-only observation has no headline")
+        let unknown = QuotaWindow(id: "k", label: "周期未提供", remainingPercent: 20, rawPeriod: "new-cycle")
+        try expect(agy([five, unknown]).agyHeadline(at: now)?.label == "周期未提供", "an unknown period can bind")
+        let equalFive = QuotaWindow(id: "l", label: "5 小时", remainingPercent: 50, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 600)
+        let equalWeek = QuotaWindow(id: "m", label: "本周", remainingPercent: 50, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400)
+        try expect(agy([equalWeek, equalFive]).agyHeadline(at: now)?.windowMinutes == 300, "ties report the shorter period")
+        let codex = ProviderSnapshot(id: "codex", name: "ChatGPT", status: "LIVE", source: "synthetic", observedAt: now.timeIntervalSince1970,
+                                     windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 42, windowMinutes: 300), week])
+        try expect(codex.agyHeadline(at: now) == nil && codex.headlineRemaining(at: now) == 42, "non-AGY providers keep their primary window")
+        try expect(QuotaFormatting.periodLabel(300) == "5 小时" && QuotaFormatting.periodLabel(10080) == "本周" && QuotaFormatting.periodLabel(2880) == "2 天", "period labels stay short")
+    }
     static func main() async throws {
         let checks = QuotaTests()
         let arguments = CommandLine.arguments
@@ -315,11 +403,13 @@ struct QuotaTests {
         try checks.testAgyObservationLifecycle()
         try checks.testIndependentBucketRaisesLowQuota()
         try checks.testProviderLinks()
+        try checks.testAgyHeadlineUsesTightestPeriod()
+        try checks.testDeepSeekKeysFlow()
         try checks.testResetDescriptionBeyondADayCarriesDate()
         try checks.testUpdateManifest()
         try checks.testRefreshLedger()
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("15 Swift check groups passed (domain, parsers, AGY overview/lifecycle, provider links, reset format, updates, ledger, warnings, child transport).")
+        print("17 Swift check groups passed (domain, parsers, AGY overview/lifecycle, AGY headline, provider links, DeepSeek key flow, reset format, updates, ledger, warnings, child transport).")
     }
 }

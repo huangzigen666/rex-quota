@@ -68,6 +68,56 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public func hasLowQuota(at now: Date, threshold: Double = LowQuota.threshold) -> Bool {
         !lowWindows(at: now, threshold: threshold).isEmpty
     }
+    public struct Headline: Sendable, Equatable {
+        public var value: Double
+        /// Period whose constraint produced the value (for example 300 or 10080).
+        public var windowMinutes: Int?
+        public var label: String
+        public init(value: Double, windowMinutes: Int?, label: String) {
+            self.value = value; self.windowMinutes = windowMinutes; self.label = label
+        }
+    }
+    /// One number for a provider whose buckets have no official exchange rate.
+    ///
+    /// AGY reports independently-scoped pools per group and per period. Nothing published
+    /// relates them, so summing or averaging would invent a denominator. The weekly pool is
+    /// the display basis: it is the slowest-refilling one people plan around, and a single
+    /// period keeps the badge to one arc instead of layering a second gauge on the icon.
+    /// A provider with no weekly pool falls back to its primary window, the same rule used for
+    /// every other provider; it is never shown as unconnected while it still reports quota.
+    public func headlineRemaining(at now: Date) -> Double? {
+        agyWeekly(at: now)?.value ?? primary?.usableRemaining(at: now)
+    }
+    public func agyWeekly(at now: Date) -> Headline? {
+        agyConstraint(at: now, matching: 10080)
+    }
+    public func agyHeadline(at now: Date) -> Headline? {
+        agyConstraint(at: now, matching: nil)
+    }
+    /// `minutes == nil` keeps every period and returns the tighter one; a value keeps only that
+    /// period's buckets, where the lowest usable bucket in the group is the binding one.
+    private func agyConstraint(at now: Date, matching minutes: Int?) -> Headline? {
+        guard id == "agy" else { return nil }
+        var perPeriod: [Int: Headline] = [:]
+        var unknown: Headline?
+        for window in windows where window.disabled != true {
+            guard let value = window.usableRemaining(at: now) else { continue }
+            if let windowMinutes = window.windowMinutes {
+                if let minutes, windowMinutes != minutes { continue }
+                if let existing = perPeriod[windowMinutes], existing.value <= value { continue }
+                perPeriod[windowMinutes] = Headline(value: value, windowMinutes: windowMinutes, label: QuotaFormatting.periodLabel(windowMinutes))
+            } else if minutes == nil, unknown == nil || value < (unknown?.value ?? .infinity) {
+                unknown = Headline(value: value, windowMinutes: nil, label: "周期未提供")
+            }
+        }
+        var candidates = Array(perPeriod.values)
+        if let unknown { candidates.append(unknown) }
+        return candidates.min { left, right in
+            if left.value != right.value { return left.value < right.value }
+            // Equal values: the shorter period refills first, so it is the tighter one.
+            return (left.windowMinutes ?? .max) < (right.windowMinutes ?? .max)
+        }
+    }
     public func freshness(at now: Date) -> String {
         guard status == "LIVE" || status == "SNAPSHOT", let observedAt else { return status }
         if id == "agy", windows.contains(where: { $0.disabled != true && ($0.resetsAt.map { $0 <= now.timeIntervalSince1970 } ?? false) }) { return "RESET_PENDING" }
@@ -98,6 +148,12 @@ public struct RefreshLedger: Sendable {
         agyModel = modelName
         guard let index = providers.firstIndex(where: { $0.id == "agy" }) else { return }
         providers[index].updateAntigravityModel(modelName)
+    }
+    public mutating func invalidateDeepSeek(at now: Date) {
+        guard let index = providers.firstIndex(where: { $0.id == "deepseek" }) else { return }
+        providers[index] = QuotaParsing.unavailable("deepseek", status: "NOT_CONNECTED", note: "密钥已更换，等待本次余额读取")
+        failures["deepseek"] = 0
+        due["deepseek"] = now.timeIntervalSince1970
     }
     public mutating func markDue(_ id: String, at now: Date) {
         due[id] = now.timeIntervalSince1970
