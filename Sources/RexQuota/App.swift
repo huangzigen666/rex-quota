@@ -19,6 +19,10 @@ final class QuotaStore: ObservableObject {
     @Published var offlineUIClock: Date?
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
     var displaySnapshot: QuotaSnapshot { ProcessInfo.processInfo.arguments.contains("--offline-agy") ? snapshot : demo ? demoSnapshot : snapshot }
+    /// DeepSeek spend rate derived from recorded balances; nil until two usable readings exist.
+    @Published private(set) var deepSeekSpend: BalanceSpend?
+    private var balanceReadings: [BalanceReading] = []
+    private var balanceHistoryURL: URL { stateDirectory.appendingPathComponent("balance-history.json") }
     private let snapshotURL: URL
     let stateDirectory: URL
     private var ledger = RefreshLedger()
@@ -99,6 +103,7 @@ final class QuotaStore: ObservableObject {
             demo = true
         } else {
             load()
+            loadBalanceHistory()
             checkAntigravityModelChange()
         }
     }
@@ -212,8 +217,30 @@ final class QuotaStore: ObservableObject {
         guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         var persisted = snapshot
         persisted.providers = persisted.providers.map { $0.id == "agy" ? QuotaSnapshot.disconnected.providers[2] : $0 }
+        recordDeepSeekBalance(at: Date())
         do { try write(persisted, to: snapshotURL) }
         catch { message = "本次值已显示，本机缓存未能保存" }
+    }
+    /// Balance movements are the only spend evidence available; the official endpoint
+    /// reports a total, not token usage. Recording is skipped for demo, offline and
+    /// isolated runs so those never pollute the real history.
+    private func recordDeepSeekBalance(at now: Date) {
+        guard !demo, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
+        guard let provider = snapshot.providers.first(where: { $0.id == "deepseek" }),
+              provider.status == "LIVE", let raw = provider.balance, let amount = Double(raw) else { return }
+        let updated = BalanceHistory.appending(balanceReadings, amount: amount, at: now)
+        guard updated != balanceReadings else { return }
+        balanceReadings = updated
+        deepSeekSpend = BalanceHistory.spend(updated, at: now)
+        do { try write(updated, to: balanceHistoryURL) }
+        catch { deepSeekSpend = BalanceHistory.spend(updated, at: now) }
+    }
+    private func loadBalanceHistory() {
+        guard !demo else { return }
+        guard let data = try? Data(contentsOf: balanceHistoryURL),
+              let stored = try? JSONDecoder().decode([BalanceReading].self, from: data) else { return }
+        balanceReadings = stored
+        deepSeekSpend = BalanceHistory.spend(stored, at: Date())
     }
     enum KeySaveFailure: Error { case invalid, storage, unavailable }
     func saveDeepSeekKey(_ raw: String) -> Result<Void, KeySaveFailure> {

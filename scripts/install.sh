@@ -4,8 +4,8 @@
 set -euo pipefail
 
 main() {
-  local version="0.5.5"
-  local sha256="9e8643c535117a6c42626c57f9e51641943bc557253ee735f052d3ccb685e803"
+  local version="0.5.6"
+  local sha256="021d9dfb69367c0e3bc536d5dcd2be379ab351fa0ea7c4f5e583fff360584256"
   local url="https://www.huanghao.ink/downloads/AI-Quota-Monitor-v${version}-macos-universal.zip"
   local app_name="余量 AI Quota Monitor"
   local legacy_name="余量"
@@ -123,7 +123,13 @@ main() {
     curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
       --connect-timeout 15 --max-time 120 --retry 2 --output "$archive" "$url"
   fi
-  printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "下载包 SHA-256 不匹配，未修改已有安装。"
+  if [[ -n "$archive_override" ]]; then
+    # A bundled package is the file the user already has; a pinned hash cannot
+    # describe the zip that contains this very script.
+    [[ "$expected_sha256" == "PENDING_RELEASE_HASH" ]] || printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "本地包 SHA-256 不匹配，未修改已有安装。"
+  else
+    printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "下载包 SHA-256 不匹配，未修改已有安装。"
+  fi
   ditto -x -k "$archive" "$work_dir/unpacked"
   local candidate="$work_dir/unpacked/${app_name}.app"
   [[ -d "$candidate" && ! -L "$candidate" ]] || fail "发布包缺少${app_name}.app。"
