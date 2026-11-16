@@ -47,6 +47,21 @@ ${mode === 'bad-hash' ? 'printf corrupted > "$out"' : '/bin/cp "$REXQUOTA_TEST_A
   return { dir, env, destination, legacyDestination, mock, run, previous, legacyPrevious, noTemporaryFiles };
 }
 
+test('bundle-installer.sh injects exactly one bundled_mode line', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rexquota-bundle-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bundle = join(dir, 'Test.app');
+  mkdirSync(join(bundle, 'Contents/Resources'), { recursive: true });
+  const result = spawnSync('/bin/zsh', [join(root, 'scripts/bundle-installer.sh'), bundle], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const bundled = readFileSync(join(bundle, 'Contents/Resources/install.sh'), 'utf8');
+  assert.equal(bundled.includes('local bundled_mode=1'), true);
+  const source = readFileSync(installer, 'utf8');
+  const restored = bundled.replace(/^ {2}local bundled_mode=1 .*$/m, '  local bundled_mode=0');
+  assert.equal(restored, source, 'bundled copy must differ only by the bundled_mode value');
+  assert.equal(bundled.split('\n').length, source.split('\n').length, 'no lines may be added or removed');
+});
+
 test('help and version do not create an installation', (t) => {
   const f = fixture(t);
   assert.equal(f.run('--version').stdout.trim(), installerVersion);
@@ -145,6 +160,36 @@ test('archive mode installs a local verified package without network', realPacka
   const result = f.run('--archive', archive, '--sha256', digest(archive), '--expected-version', installerVersion);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(digest(join(f.destination, 'Contents/Resources/AppIcon.icns')), digest(join(root, 'artifacts/icons/AppIcon.icns')));
+  f.noTemporaryFiles();
+});
+
+test('bundled mode installs without a pinned hash', realPackage, (t) => {
+  const f = fixture(t);
+  const result = f.run('--bundled', '--archive', archive, '--expected-version', installerVersion);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(f.destination), true);
+  f.noTemporaryFiles();
+});
+
+test('--bundled still rejects an explicit wrong hash', realPackage, (t) => {
+  const f = fixture(t);
+  const result = f.run('--bundled', '--archive', archive, '--sha256', '0'.repeat(64), '--expected-version', installerVersion);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /SHA-256 不匹配/);
+  assert.equal(existsSync(f.destination), false);
+  f.noTemporaryFiles();
+});
+
+test('a local archive without --bundled is still checked against the pin', realPackage, (t) => {
+  const f = fixture(t);
+  const tampered = join(f.dir, 'tampered.zip');
+  const bytes = readFileSync(archive);
+  bytes[bytes.length - 1] ^= 0xff;
+  writeFileSync(tampered, bytes);
+  const result = f.run('--archive', tampered, '--expected-version', installerVersion);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /SHA-256 不匹配/);
+  assert.equal(existsSync(f.destination), false);
   f.noTemporaryFiles();
 });
 

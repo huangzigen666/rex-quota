@@ -12,6 +12,8 @@ main() {
   local bundle_id="local.rex.quota.preview"
   local install_dir="${HOME}/Applications"
   local archive_override=""
+  local sha256_override=""
+  local bundled_mode=0
   local expected_sha256="$sha256"
   local expected_version="$version"
   local wait_pid=""
@@ -51,7 +53,10 @@ main() {
         archive_override="$2"; shift 2 ;;
       --sha256)
         [[ $# -ge 2 && -n "$2" ]] || fail "--sha256 后需要哈希值。"
-        expected_sha256="$2"; shift 2 ;;
+        expected_sha256="$2"; sha256_override="$2"; shift 2 ;;
+      --bundled)
+        # Set by scripts/bundle-installer.sh in the copy inside the app bundle.
+        bundled_mode=1; shift ;;
       --expected-version)
         [[ $# -ge 2 && -n "$2" ]] || fail "--expected-version 后需要版本号。"
         expected_version="$2"; shift 2 ;;
@@ -123,12 +128,13 @@ main() {
     curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
       --connect-timeout 15 --max-time 120 --retry 2 --output "$archive" "$url"
   fi
-  if [[ -n "$archive_override" ]]; then
-    # A bundled package is the file the user already has; a pinned hash cannot
-    # describe the zip that contains this very script.
-    [[ "$expected_sha256" == "PENDING_RELEASE_HASH" ]] || printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "本地包 SHA-256 不匹配，未修改已有安装。"
+  if [[ "$bundled_mode" == 1 && -z "$sha256_override" ]]; then
+    # The copy inside the app bundle cannot pin a hash of the ZIP that contains it.
+    # Only that self-declared copy skips the hash, and only when the caller gave no
+    # --sha256: an explicit value is always honoured, so a bad one fails.
+    printf '包内安装器：跳过 SHA-256，改用标识、版本与签名校验。\n'
   else
-    printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "下载包 SHA-256 不匹配，未修改已有安装。"
+    printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "包 SHA-256 不匹配，未修改已有安装。"
   fi
   ditto -x -k "$archive" "$work_dir/unpacked"
   local candidate="$work_dir/unpacked/${app_name}.app"

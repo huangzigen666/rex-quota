@@ -11,7 +11,7 @@ cp packaging/Info.plist "$task_bundle/Contents/Info.plist"
 zsh "$task_root/scripts/build-icons.sh"
 cp "$task_root/artifacts/icons/AppIcon.icns" "$task_bundle/Contents/Resources/AppIcon.icns"
 cp Sources/RexQuota/Resources/*.png "$task_bundle/Contents/Resources/"
-cp scripts/install.sh "$task_bundle/Contents/Resources/install.sh"
+zsh "$task_root/scripts/bundle-installer.sh" "$task_bundle"
 identity="$(zsh "$task_root/scripts/signing-identity.sh")"
 if [[ -n "$identity" ]]; then
   codesign --force --sign "$identity" "$task_bundle"
