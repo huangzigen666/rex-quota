@@ -27,10 +27,16 @@ enum OfficialAssets {
     }
 }
 
-func compactPeriod(_ provider: ProviderSnapshot) -> String {
+func compactPeriod(_ provider: ProviderSnapshot, now: Date = Date()) -> String {
     if provider.balance != nil { return "余额" }
-    // AGY shows its weekly pool; the label names the basis the number is read against.
-    if provider.id == "agy" { return "本周" }
+    if provider.id == "agy" {
+        guard let headline = provider.agyDisplayHeadline(at: now) else { return "" }
+        switch headline.windowMinutes {
+        case 300: return "5h"
+        case 10080: return "本周"
+        default: return headline.label
+        }
+    }
     switch provider.primary?.windowMinutes {
     case 300: return "5h"
     case 10080: return "7d"
@@ -150,14 +156,13 @@ struct QuotaRing: View {
             }
         }.padding(2).frame(width: diameter, height: diameter)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(provider.name) \(value.map(QuotaFormatting.percent) ?? "未接入")\(provider.id == "agy" ? "，本周额度剩余" : "")")
+        .accessibilityLabel("\(provider.name) \(value.map(QuotaFormatting.percent) ?? "未接入")\(provider.id == "agy" ? (provider.agyDisplayHeadline(at: now).map { "，\($0.label)额度剩余" } ?? "") : "")")
     }
 }
 
 struct RailDetails: View {
     let provider: ProviderSnapshot
     var keyStore: QuotaStore? = nil
-    var opensKeys: ((QuotaStore) -> Void)? = nil
     let now: Date
     let palette: Palette
     @State private var topUpIssue: String?
@@ -205,9 +210,10 @@ struct RailDetails: View {
                 }
                 Spacer(minLength: 0)
             }
+            let agyHeadline = provider.id == "agy" ? provider.agyDisplayHeadline(at: now) : nil
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(remainingText(provider, now: now)).font(.system(size: 32, weight: .medium, design: .rounded)).monospacedDigit()
-                Text(provider.balance != nil ? "可用余额" : provider.id == "agy" ? "本周额度剩余" : "剩余额度")
+                Text(provider.balance != nil ? "可用余额" : provider.id == "agy" ? (agyHeadline.map { "\($0.label)额度剩余" } ?? "额度概览") : "剩余额度")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(palette.secondary)
             }
             if provider.refreshIssue != nil {
@@ -244,15 +250,23 @@ struct RailDetails: View {
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if provider.id == "agy", let weekly = provider.agyWeekly(at: now) {
+            if provider.id == "agy", let headline = provider.agyDisplayHeadline(at: now) {
                 // The big number is one pool, not a merged tank: say which one and what it is not.
-                // The period name itself belongs here, not in the heading — the heading above the
-                // number already says "本周额度剩余", so repeating it wastes a line of a 300 pt popover.
                 VStack(alignment: .leading, spacing: 3) {
                     Text("取数规则").font(.system(size: 12, weight: .medium))
-                    Text("按 " + weekly.label + " 周期取各分组的最低一档；组与周期之间没有官方换算，不与其他周期合并")
-                        .font(.system(size: 10)).foregroundStyle(palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let inferred = provider.inferredAgyGroup, provider.agyModel != nil {
+                        Text("配置模型对应分组已归零，检测到「\(inferred)」额度变动，暂按该分组 \(headline.label) 展示；组与周期之间不换算")
+                            .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let matchedGroup = headline.matchedGroup, let model = provider.agyModel {
+                        Text("按配置模型（\(model)）匹配「\(matchedGroup)」的 \(headline.label) 额度；组与周期之间没有官方换算，不与其他分组或周期合并")
+                            .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("按 " + headline.label + " 周期取可用分组的最低一档（存在其他可用分组时跳过已归零分组）；组与周期之间没有官方换算，不与其他周期合并")
+                            .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.horizontal, 11).padding(.vertical, 9)
                 .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -287,18 +301,6 @@ struct RailDetails: View {
             if provider.id == "agy", provider.agyObservation == true, provider.windows.isEmpty, provider.agyIssues?.isEmpty != false {
                 Text("本次没有额度明细")
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
-            }
-            if provider.id == "deepseek", let store = keyStore, let opensKeys {
-                Button { opensKeys(store) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "key").font(.system(size: 10, weight: .semibold))
-                        Text("官网密钥管理").font(.system(size: 11, weight: .semibold))
-                    }.foregroundStyle(palette.ink)
-                    .padding(.horizontal, 11).padding(.vertical, 6)
-                    .background(palette.accent.opacity(0.10), in: Capsule())
-                    .overlay(Capsule().stroke(palette.accent.opacity(0.32), lineWidth: 1))
-                }.buttonStyle(.plain)
-                    .help("在余量内打开 DeepSeek 官方密钥页；创建由你完成，保存只写本机钥匙串")
             }
             if !secondaryWindows.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -387,7 +389,7 @@ struct RailNode: View {
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(palette.ink.opacity(0.84))
                     .lineLimit(1).minimumScaleFactor(0.75)
-                let period = compactPeriod(provider)
+                let period = compactPeriod(provider, now: now)
                 if !period.isEmpty {
                     Text(period).font(.system(size: 7, weight: .medium))
                         .foregroundStyle(palette.secondary).lineLimit(1)
@@ -399,9 +401,9 @@ struct RailNode: View {
             .onHover { hovering = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
             .help("\(provider.name) · \(remainingText(provider, now: now)) · \(railStatus(provider, now: now))\(helpSuffix)，点击查看详情")
-            .accessibilityLabel("\(provider.name)，\(remainingText(provider, now: now))，\(compactPeriod(provider))，\(railStatus(provider, now: now))\(accessibilitySuffix)")
+            .accessibilityLabel("\(provider.name)，\(remainingText(provider, now: now))，\(compactPeriod(provider, now: now))，\(railStatus(provider, now: now))\(accessibilitySuffix)")
             .popover(isPresented: $showDetails, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
-                RailDetails(provider: provider, keyStore: PanelController.shared.keyStore, opensKeys: { DeepSeekKeysWindowController.shared.show(store: $0) }, now: now, palette: palette)
+                RailDetails(provider: provider, keyStore: PanelController.shared.keyStore, now: now, palette: palette)
             }
             .onChange(of: showDetails) { _, open in PanelController.shared.holdOpen(open) }
     }

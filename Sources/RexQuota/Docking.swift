@@ -433,7 +433,7 @@ struct MenuProviderDetails: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
             if let provider = store.displaySnapshot.providers.first(where: { $0.id == id }) {
-                RailDetails(provider: provider, keyStore: store, opensKeys: { DeepSeekKeysWindowController.shared.show(store: $0) }, now: ProcessInfo.processInfo.arguments.contains("--offline-agy") ? store.offlineUIClock ?? context.date : context.date, palette: Palette(dark: dark))
+                RailDetails(provider: provider, keyStore: store, now: ProcessInfo.processInfo.arguments.contains("--offline-agy") ? store.offlineUIClock ?? context.date : context.date, palette: Palette(dark: dark))
             }
         }
     }

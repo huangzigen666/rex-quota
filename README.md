@@ -2,6 +2,8 @@
 
 AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for ChatGPT (Codex), Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
 
+**v0.5.7 / build 21：AGY 切模主值修复与取消 DeepSeek 官网密钥管理。** 修复 AGY 任意一个分组归零后主界面长期显示 `0%` 的问题：主界面优先按当前配置模型匹配对应分组（兼容 `Gemini 4 Hydrogen` 等新模型，且不会跨组被已归零分组拖死）；若配置模型所对应分组已归零且相邻刷新检测到其他分组仍在消耗，会临时跟踪活跃分组；未匹配到模型时优先取非零周额度分组的最低一档。同时取消 DeepSeek 内嵌「官网密钥管理」网页窗口与入口按钮，设置窗恢复「已有 API 密钥」本地输入框与「保存并刷新」，保留余额读取、消耗速度及「去开放平台充值」。
+
 **v0.5.6 / build 20：DeepSeek 消耗速度。** 详情新增一行消耗速度：用本机记录的真实余额读数之间的差额计算日均消耗，余额未动显示「未变动」，样本不足显示「观察中」。余额接口只返回金额、不返回 token，因此不把余额换算成 token 数——任何换算都必须假设模型价格、输入输出比例与无缓存命中，误差会让一个看起来很精确的数字失真。读数记录在独立的 `balance-history.json`，充值导致的余额上升不计为负消耗。同时修复安装包内嵌脚本：此前包内 `Resources/install.sh` 固化了旧版本 pin，运行后会装回上一版；现在改为本地包模式，执行后装的就是本版本。详见 [DeepSeek 消耗速度](docs/STAGE-20-DEEPSEEK-SPEND-RATE.md)。
 
 **v0.5.5 / build 19：AGY 以周额度为显示基础。** AGY 主值取各分组本周周期里最低的一档，环内标注「本周」；5 小时与周额度之间、组与组之间没有官方换算，因此不相加、不平均，也不按 5 小时或跨周期“最紧”值改写。没有可用周额度时回退到主窗口，只有全程未读到额度的 agent 才显示 `—`。单一周期也让图标保持一圈弧线，不叠加第二块表盘。详情仍保留全部分组、原周期与取数规则。详见 [AGY 周额度显示基础](docs/STAGE-19-AGY-WEEKLY-BASIS.md)。

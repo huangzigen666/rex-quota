@@ -4,6 +4,7 @@ struct AppSettings: View {
     @ObservedObject var store: QuotaStore
     @ObservedObject private var login = LoginItemManager.shared
     @ObservedObject private var updates = UpdateController.shared
+    @State private var key = ""
     @State private var proxy = ""
     @Environment(\.colorScheme) private var scheme
     private var palette: Palette { Palette(dark: scheme == .dark) }
@@ -68,13 +69,9 @@ struct AppSettings: View {
                     }
                 }.padding(.horizontal, 14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("DeepSeek · API 密钥").font(.system(size: 11, weight: .medium))
-                    HStack {
-                        Text("在余量内打开官方密钥管理页；保存仍只存本机钥匙串，不充值。API 余额不是网页聊天额度。")
-                            .font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button("官网密钥管理") { DeepSeekKeysWindowController.shared.show(store: store) }
-                    }
+                    Text("DeepSeek · 已有 API 密钥").font(.system(size: 11, weight: .medium))
+                    SecureField("留空则不更改已保存的密钥", text: $key).textFieldStyle(.roundedBorder)
+                    Text("只存入本机钥匙串；不创建新密钥、不充值。API 余额不是网页聊天额度。").font(.system(size: 10)).foregroundStyle(palette.secondary)
                 }
                 VStack(alignment: .leading, spacing: 9) {
                     Text("网络代理（可选）").font(.system(size: 11, weight: .medium))
@@ -84,7 +81,7 @@ struct AppSettings: View {
                     Text(store.settingsMessage ?? "Claude / ChatGPT（Codex）/ Antigravity 复用本机现有登录，应用不代替你登录。")
                         .font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("保存代理") { store.saveProxy(proxy) }.buttonStyle(.borderedProminent).tint(palette.accent)
+                    Button("保存并刷新") { store.saveConnection(key: key, proxy: proxy); key = "" }.buttonStyle(.borderedProminent).tint(palette.accent)
                 }
             }.padding(28)
         }

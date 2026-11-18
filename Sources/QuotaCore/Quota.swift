@@ -9,17 +9,34 @@ public struct QuotaWindow: Codable, Identifiable, Sendable, Equatable {
     public var disabled: Bool?
     public var rawPeriod: String?
     public var bucketID: String?
+    public var groupName: String?
     public init(id: String, label: String, remainingPercent: Double? = nil, windowMinutes: Int? = nil, resetsAt: Double? = nil,
-                disabled: Bool? = nil, rawPeriod: String? = nil, bucketID: String? = nil) {
+                disabled: Bool? = nil, rawPeriod: String? = nil, bucketID: String? = nil, groupName: String? = nil) {
         self.id = id; self.label = label; self.remainingPercent = remainingPercent
         self.windowMinutes = windowMinutes; self.resetsAt = resetsAt
         self.disabled = disabled; self.rawPeriod = rawPeriod; self.bucketID = bucketID
+        self.groupName = groupName
+    }
+    var resolvedAgyGroupName: String {
+        let base: String
+        if let groupName, !groupName.isEmpty { base = groupName }
+        else if let range = label.range(of: " · ") { base = String(label[..<range.lowerBound]) }
+        else { base = label }
+        if base == "状态栏额度", let bucketID, !bucketID.isEmpty { return bucketID }
+        return base
     }
     public func usableRemaining(at now: Date) -> Double? {
         guard disabled != true, let value = remainingPercent, value.isFinite, (0...100).contains(value) else { return nil }
         if let resetsAt, resetsAt <= now.timeIntervalSince1970 { return nil }
         return value
     }
+}
+
+public struct DeepSeekKeyRevision: Sendable {
+    public private(set) var value: UInt64 = 0
+    public init() {}
+    public mutating func didSave() { value &+= 1 }
+    public func accepts(_ revision: UInt64) -> Bool { revision == value }
 }
 
 public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
@@ -40,6 +57,7 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var agyModel: String?
     public var agyObservation: Bool?
     public var agyIssues: [String]?
+    public var inferredAgyGroup: String?
     public var agySummary: String {
         let model = agyModel.map { "配置模型：\($0) · " } ?? ""
         return model + "未确认对应额度 · 权限未确认 · 账户未核验"
@@ -73,31 +91,127 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         /// Period whose constraint produced the value (for example 300 or 10080).
         public var windowMinutes: Int?
         public var label: String
-        public init(value: Double, windowMinutes: Int?, label: String) {
-            self.value = value; self.windowMinutes = windowMinutes; self.label = label
+        public var matchedGroup: String?
+        public init(value: Double, windowMinutes: Int?, label: String, matchedGroup: String? = nil) {
+            self.value = value; self.windowMinutes = windowMinutes; self.label = label; self.matchedGroup = matchedGroup
         }
     }
     /// One number for a provider whose buckets have no official exchange rate.
     ///
-    /// AGY reports independently-scoped pools per group and per period. Nothing published
-    /// relates them, so summing or averaging would invent a denominator. The weekly pool is
-    /// the display basis: it is the slowest-refilling one people plan around, and a single
-    /// period keeps the badge to one arc instead of layering a second gauge on the icon.
-    /// A provider with no weekly pool falls back to its primary window, the same rule used for
-    /// every other provider; it is never shown as unconnected while it still reports quota.
+    /// When AGY has a configured model (or an inferred active group after the configured
+    /// group hit 0% and another group began consuming), the headline tracks that group's
+    /// weekly pool (or its tightest usable pool if it has no weekly bucket) so exhausting one
+    /// model group does not pin the main rail to 0% after switching models. Without a matched
+    /// model, AGY shows the lowest non-zero weekly group (returning 0% only if all groups
+    /// are exhausted). Non-AGY providers keep their primary window.
     public func headlineRemaining(at now: Date) -> Double? {
-        agyWeekly(at: now)?.value ?? primary?.usableRemaining(at: now)
+        agyDisplayHeadline(at: now)?.value ?? primary?.usableRemaining(at: now)
+    }
+    public func agyDisplayHeadline(at now: Date) -> Headline? {
+        guard id == "agy" else { return nil }
+        if let inferred = inferredAgyGroup {
+            let groupWindows = windows.filter { $0.resolvedAgyGroupName == inferred }
+            if let headline = Self.agyGroupHeadline(in: groupWindows, groupName: inferred, at: now, weeklyOnly: false) {
+                return headline
+            }
+        }
+        if let model = agyModel, let matched = Self.agyMatchedGroup(in: windows, for: model) {
+            return Self.agyGroupHeadline(in: matched.windows, groupName: matched.name, at: now, weeklyOnly: false)
+        }
+        return agyWeekly(at: now)
     }
     public func agyWeekly(at now: Date) -> Headline? {
-        agyConstraint(at: now, matching: 10080)
+        guard id == "agy" else { return nil }
+        if let inferred = inferredAgyGroup {
+            let groupWindows = windows.filter { $0.resolvedAgyGroupName == inferred }
+            if let headline = Self.agyGroupHeadline(in: groupWindows, groupName: inferred, at: now, weeklyOnly: true) {
+                return headline
+            }
+        }
+        if let model = agyModel, let matched = Self.agyMatchedGroup(in: windows, for: model) {
+            return Self.agyGroupHeadline(in: matched.windows, groupName: matched.name, at: now, weeklyOnly: true)
+        }
+        let groups = Self.agyGroupedWindows(in: windows)
+        let weeklyPerGroup = groups.compactMap { Self.agyGroupHeadline(in: $0.windows, groupName: nil, at: now, weeklyOnly: true) }
+        if let positive = weeklyPerGroup.filter({ $0.value > 0 }).min(by: { $0.value < $1.value }) {
+            return positive
+        }
+        return weeklyPerGroup.min(by: { $0.value < $1.value })
     }
     public func agyHeadline(at now: Date) -> Headline? {
-        agyConstraint(at: now, matching: nil)
+        guard id == "agy" else { return nil }
+        return Self.agyConstraint(in: windows, at: now, matching: nil)
+    }
+    private static let agyFillerTokens: Set<String> = [
+        "model", "models", "high", "medium", "low", "minimal", "fast",
+        "thinking", "preview", "latest", "and", "the", "for", "with",
+        "wtu", "weekly", "5h", "hour"
+    ]
+    private static let thirdPartyModelTokens: Set<String> = [
+        "claude", "sonnet", "opus", "haiku", "anthropic", "gpt", "openai", "o1", "o3", "o4", "codex", "3p"
+    ]
+    private static let thirdPartyGroupTokens: Set<String> = [
+        "claude", "gpt", "3p", "openai", "anthropic"
+    ]
+    private static func agyTokens(_ text: String) -> [String] {
+        text.lowercased()
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+            .filter { !$0.isEmpty && !agyFillerTokens.contains($0) }
+    }
+    private static func agyGroupedWindows(in windows: [QuotaWindow]) -> [(name: String, windows: [QuotaWindow])] {
+        var order: [String] = []
+        var grouped: [String: [QuotaWindow]] = [:]
+        for window in windows {
+            let key = window.resolvedAgyGroupName
+            if grouped[key] == nil { order.append(key) }
+            grouped[key, default: []].append(window)
+        }
+        return order.map { ($0, grouped[$0] ?? []) }
+    }
+    static func agyMatchedGroup(in windows: [QuotaWindow], for modelName: String) -> (name: String, windows: [QuotaWindow])? {
+        let modelTokens = Set(agyTokens(modelName))
+        guard !modelTokens.isEmpty else { return nil }
+        let isThirdPartyModel = !modelTokens.isDisjoint(with: thirdPartyModelTokens)
+        var best: (score: Int, group: (name: String, windows: [QuotaWindow]))?
+        for group in agyGroupedWindows(in: windows) {
+            let nameTokens = Set(agyTokens(group.name))
+            let bucketTokens = Set(group.windows.flatMap { agyTokens($0.bucketID ?? "") })
+            let allGroupTokens = nameTokens.union(bucketTokens)
+            let isThirdPartyGroup = !allGroupTokens.isDisjoint(with: thirdPartyGroupTokens) && nameTokens.isDisjoint(with: ["gemini"])
+            let score: Int
+            if isThirdPartyModel {
+                guard !allGroupTokens.isDisjoint(with: thirdPartyGroupTokens) else { continue }
+                score = 100 + modelTokens.intersection(allGroupTokens).count
+            } else {
+                guard !isThirdPartyGroup else { continue }
+                let unmatchedWords = nameTokens.subtracting(modelTokens).filter { !$0.allSatisfy(\.isNumber) }
+                guard unmatchedWords.isEmpty else { continue }
+                let overlap = modelTokens.intersection(allGroupTokens)
+                guard !overlap.isEmpty else { continue }
+                score = overlap.count * 10 + modelTokens.intersection(nameTokens).count
+            }
+            if best == nil || score > best!.score {
+                best = (score, group)
+            }
+        }
+        return best?.group
+    }
+    static func agyGroupHeadlineValue(in groupWindows: [QuotaWindow], at now: Date) -> Double? {
+        agyGroupHeadline(in: groupWindows, groupName: nil, at: now, weeklyOnly: false)?.value
+    }
+    private static func agyGroupHeadline(in groupWindows: [QuotaWindow], groupName: String?, at now: Date, weeklyOnly: Bool) -> Headline? {
+        if var weekly = agyConstraint(in: groupWindows, at: now, matching: 10080) {
+            weekly.matchedGroup = groupName
+            return weekly
+        }
+        guard !weeklyOnly, var fallback = agyConstraint(in: groupWindows, at: now, matching: nil) else { return nil }
+        fallback.matchedGroup = groupName
+        return fallback
     }
     /// `minutes == nil` keeps every period and returns the tighter one; a value keeps only that
     /// period's buckets, where the lowest usable bucket in the group is the binding one.
-    private func agyConstraint(at now: Date, matching minutes: Int?) -> Headline? {
-        guard id == "agy" else { return nil }
+    private static func agyConstraint(in windows: [QuotaWindow], at now: Date, matching minutes: Int?) -> Headline? {
         var perPeriod: [Int: Headline] = [:]
         var unknown: Headline?
         for window in windows where window.disabled != true {
@@ -130,7 +244,9 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public mutating func updateAntigravityModel(_ modelName: String?) {
         guard id == "agy" else { return }
         let trimmed = modelName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        agyModel = trimmed.flatMap { $0.isEmpty ? nil : $0 }
+        let normalized = trimmed.flatMap { $0.isEmpty ? nil : $0 }
+        if normalized != agyModel { inferredAgyGroup = nil }
+        agyModel = normalized
         primaryWindowID = nil
         note = agySummary
     }
@@ -141,13 +257,17 @@ public struct RefreshLedger: Sendable {
     public private(set) var failures: [String: Int] = [:]
     public private(set) var due: [String: Double] = [:]
     private var agyModel: String?
+    private var inferredAgyGroup: String?
     public init(providers: [ProviderSnapshot] = QuotaSnapshot.disconnected.providers) {
         self.providers = providers.map { $0.id == "agy" ? QuotaSnapshot.disconnected.providers[2] : $0 }
     }
     public mutating func updateAntigravityModel(_ modelName: String?) {
-        agyModel = modelName
+        let trimmed = modelName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.flatMap { $0.isEmpty ? nil : $0 }
+        if normalized != agyModel { inferredAgyGroup = nil }
+        agyModel = normalized
         guard let index = providers.firstIndex(where: { $0.id == "agy" }) else { return }
-        providers[index].updateAntigravityModel(modelName)
+        providers[index].updateAntigravityModel(normalized)
     }
     public mutating func invalidateDeepSeek(at now: Date) {
         guard let index = providers.firstIndex(where: { $0.id == "deepseek" }) else { return }
@@ -172,6 +292,29 @@ public struct RefreshLedger: Sendable {
         if valid {
             // Re-reading an older relay must never roll back a newer observation.
             if let oldTime = providers[index].observedAt, let newTime = incoming.observedAt, newTime < oldTime { return }
+            if incoming.id == "agy" {
+                let previous = providers[index]
+                if let model = agyModel, let matched = ProviderSnapshot.agyMatchedGroup(in: incoming.windows, for: model) {
+                    let matchedRemaining = ProviderSnapshot.agyGroupHeadlineValue(in: matched.windows, at: now)
+                    if matchedRemaining == nil || matchedRemaining == 0 {
+                        if let dropped = Self.detectConsumingGroup(previous: previous, current: incoming, excluding: matched.name, at: now) {
+                            inferredAgyGroup = dropped
+                        } else if let existing = inferredAgyGroup {
+                            let existingWindows = incoming.windows.filter { $0.resolvedAgyGroupName == existing }
+                            if let remaining = ProviderSnapshot.agyGroupHeadlineValue(in: existingWindows, at: now), remaining > 0 {
+                                inferredAgyGroup = existing
+                            } else {
+                                inferredAgyGroup = nil
+                            }
+                        }
+                    } else {
+                        inferredAgyGroup = nil
+                    }
+                } else {
+                    inferredAgyGroup = nil
+                }
+                incoming.inferredAgyGroup = inferredAgyGroup
+            }
             providers[index] = incoming; failures[incoming.id] = 0
             var delay: Double = incoming.id == "deepseek" ? 120 : 60
             let reset = incoming.id == "agy"
@@ -189,11 +332,36 @@ public struct RefreshLedger: Sendable {
             due[incoming.id] = now.timeIntervalSince1970 + delay
             if incoming.id == "agy" {
                 // No account identity: failure must not refill values from a previous observation.
+                inferredAgyGroup = nil
                 providers[index] = incoming
             } else if providers[index].observedAt != nil, providers[index].status == "LIVE" || providers[index].status == "SNAPSHOT" {
                 providers[index].refreshIssue = incoming.note.isEmpty ? "本次读取失败" : incoming.note
             } else { providers[index] = incoming }
         }
+    }
+    private static func detectConsumingGroup(previous: ProviderSnapshot, current: ProviderSnapshot, excluding: String, at now: Date) -> String? {
+        guard previous.status == "LIVE" || previous.status == "SNAPSHOT" else { return nil }
+        var best: (drop: Double, positive: Bool, group: String)?
+        for window in current.windows {
+            let group = window.resolvedAgyGroupName
+            guard group != excluding, let newVal = window.usableRemaining(at: now) else { continue }
+            guard let oldWindow = previous.windows.first(where: {
+                $0.resolvedAgyGroupName == group && $0.bucketID == window.bucketID && $0.windowMinutes == window.windowMinutes
+            }), let oldVal = oldWindow.usableRemaining(at: now) else { continue }
+            let drop = oldVal - newVal
+            guard drop > 0.0001 else { continue }
+            let positive = newVal > 0
+            if let currentBest = best {
+                if positive != currentBest.positive {
+                    if positive { best = (drop, positive, group) }
+                } else if drop > currentBest.drop {
+                    best = (drop, positive, group)
+                }
+            } else {
+                best = (drop, positive, group)
+            }
+        }
+        return best?.group
     }
     public func ready(at now: Date) -> [String] {
         providers.filter { (due[$0.id] ?? 0) <= now.timeIntervalSince1970 }.map(\.id)

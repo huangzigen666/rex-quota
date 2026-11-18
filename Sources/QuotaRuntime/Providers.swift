@@ -230,18 +230,26 @@ public enum AntigravityEnvironment: Sendable {
             if !trimmed.isEmpty { return trimmed }
         }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let cliSettings = home.appendingPathComponent(".gemini/antigravity-cli/settings.json")
-        if let model = readModel(from: cliSettings) { return model }
-        let geminiSettings = home.appendingPathComponent(".gemini/settings.json")
-        if let model = readModel(from: geminiSettings) { return model }
+        let candidates = [
+            home.appendingPathComponent(".gemini/antigravity-cli/settings.json"),
+            home.appendingPathComponent(".gemini/antigravity-cli/state.json"),
+            home.appendingPathComponent(".gemini/settings.json")
+        ]
+        for file in candidates {
+            if let model = readModel(from: file) { return model }
+        }
         return nil
     }
 
     private static func readModel(from file: URL) -> String? {
         guard let data = try? Data(contentsOf: file), data.count <= 2 * 1024 * 1024 else { return nil }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let model = json["model"] as? String else { return nil }
-        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let raw = (json["model"] as? String)
+            ?? (json["model"] as? [String: Any])?["name"] as? String
+            ?? (json["selectedModel"] as? String)
+            ?? (json["defaultModel"] as? String)
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
 }

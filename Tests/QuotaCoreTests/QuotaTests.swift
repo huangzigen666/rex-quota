@@ -345,36 +345,7 @@ struct QuotaTests {
         if !keys.isEmpty { violations.append("unverified AGY applicability/access produces proactive warning candidates") }
         try expect(violations.isEmpty, violations.joined(separator: "; "))
     }
-    func testDeepSeekKeysFlow() throws {
-        for url in ["https://platform.deepseek.com/api_keys", "https://platform.deepseek.com/sign_in", "https://platform.deepseek.com:443/api_keys"] {
-            try expect(DeepSeekKeyPolicy.allows(URL(string: url)), "official HTTPS navigation allowed")
-        }
-        // Percent-encoded delimiters that URL parsing decodes into host or splits as userinfo,
-        // plus the common non-official navigation shapes.
-        for text in ["https://platform.deepseek.com%2f.evil.com/", "https://platform.deepseek.com%2f@evil.com/",
-                     "https://evil.com%2f@platform.deepseek.com/", "https://platform.deepseek.com%2F@evil.com/",
-                     "https://platform.deepseek.com%5c@evil.com/",
-                     "http://platform.deepseek.com/api_keys", "https://platform.deepseek.com.evil.test/",
-                     "https://user@platform.deepseek.com/", "https://platform.deepseek.com:444/",
-                     "https://deepseek.com/", "file:///tmp/x", "javascript:alert(1)"] {
-            if let parsed = URL(string: text) {
-                try expect(!DeepSeekKeyPolicy.allows(parsed), "nonofficial navigation blocked: \(text)")
-            }
-        }
-        var writes = 0
-        var draft = DeepSeekKeyDraft()
-        draft.input = "sk-synthetic-test-12345"
-        try expect(draft.requestConfirmation(), "valid draft requires explicit confirmation")
-        draft.cancel()
-        try expect(draft.input.isEmpty && !draft.awaitingConfirmation, "cancel clears secret")
-        draft.input = "sk-synthetic-test-12345"
-        try expect(!draft.confirm(save: { _ in writes += 1; return true }), "unconfirmed save forbidden")
-        try expect(writes == 0, "no storage call without confirmation")
-        _ = draft.requestConfirmation()
-        try expect(!draft.confirm(save: { _ in writes += 1; return false }) && !draft.input.isEmpty, "save failure retains draft for manual retry")
-        _ = draft.requestConfirmation()
-        try expect(draft.confirm(save: { _ in writes += 1; return true }) && draft.input.isEmpty, "success clears draft")
-        try expect(!draft.confirm(save: { _ in writes += 1; return true }) && writes == 2, "duplicate confirm cannot save twice")
+    func testDeepSeekRefreshInvalidation() throws {
         var ledger = RefreshLedger()
         let old = ProviderSnapshot(id: "deepseek", name: "DeepSeek", status: "LIVE", source: "synthetic", observedAt: 1000, balance: "19.00", currency: "CNY")
         ledger.accept(old, at: now)
@@ -384,11 +355,8 @@ struct QuotaTests {
         var revision = DeepSeekKeyRevision()
         let first = revision.value
         revision.didSave()
-        try expect(!revision.accepts(first) && revision.pending, "old response invalidated")
-        revision.didSave()
-        try expect(revision.takePending() && !revision.takePending(), "consecutive saves coalesce")
-        revision.didStart(accepting: revision.value)
-        try expect(!revision.pending, "a refresh that starts for the current key clears pending")
+        try expect(!revision.accepts(first), "old response invalidated")
+        try expect(revision.accepts(revision.value), "current revision accepted")
     }
     func testAgyHeadlineUsesTightestPeriod() throws {
         func agy(_ windows: [QuotaWindow]) -> ProviderSnapshot {
@@ -432,6 +400,58 @@ struct QuotaTests {
                                      windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 42, windowMinutes: 300), week])
         try expect(codex.agyHeadline(at: now) == nil && codex.headlineRemaining(at: now) == 42, "non-AGY providers keep their primary window")
         try expect(QuotaFormatting.periodLabel(300) == "5 小时" && QuotaFormatting.periodLabel(10080) == "本周" && QuotaFormatting.periodLabel(2880) == "2 天", "period labels stay short")
+
+        // Model switching after one group hits 0% must unstick the main headline immediately.
+        let exhaustedThirdParty = QuotaWindow(id: "agy:1:0", label: "Claude and GPT models · 本周", remainingPercent: 0, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400, bucketID: "3p-weekly", groupName: "Claude and GPT models")
+        let geminiWeek = QuotaWindow(id: "agy:0:1", label: "Gemini Models · 本周", remainingPercent: 34, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400, bucketID: "gemini-weekly", groupName: "Gemini Models")
+        let geminiFive = QuotaWindow(id: "agy:0:0", label: "Gemini Models · 5 小时", remainingPercent: 64, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 600, bucketID: "gemini-5h", groupName: "Gemini Models")
+        let argonWeek = QuotaWindow(id: "agy:2:0", label: "Gemini 4 Argon · 本周", remainingPercent: 48, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400, bucketID: "gemini-argon-wtu-weekly", groupName: "Gemini 4 Argon")
+        var switched = agy([geminiFive, geminiWeek, exhaustedThirdParty, argonWeek])
+        try expect(switched.headlineRemaining(at: now) == 34, "unconfigured model skips exhausted 0% group when other weekly groups remain > 0%")
+        switched.updateAntigravityModel("Claude Sonnet 5.5 (High)")
+        try expect(switched.headlineRemaining(at: now) == 0, "selected exhausted group accurately shows 0%")
+        switched.updateAntigravityModel("Gemini 4 Argon (High)")
+        try expect(switched.headlineRemaining(at: now) == 48, "switching terminal model to Argon updates main headline to 48%")
+        switched.updateAntigravityModel("Gemini 4 Hydrogen (High)")
+        try expect(switched.headlineRemaining(at: now) == 34, "Hydrogen falls back to Gemini Models when no separate Hydrogen group exists, never Argon")
+        let hydrogenWeek = QuotaWindow(id: "agy:3:0", label: "Gemini 4 Hydrogen · 本周", remainingPercent: 82, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400, bucketID: "gemini-hydrogen-weekly", groupName: "Gemini 4 Hydrogen")
+        var withHydrogenGroup = agy([geminiFive, geminiWeek, exhaustedThirdParty, argonWeek, hydrogenWeek])
+        withHydrogenGroup.updateAntigravityModel("Gemini 4 Hydrogen (High)")
+        try expect(withHydrogenGroup.headlineRemaining(at: now) == 82, "dedicated Hydrogen group beats generic Gemini Models")
+        let allZero = agy([
+            QuotaWindow(id: "z1", label: "Gemini Models · 本周", remainingPercent: 0, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400, groupName: "Gemini Models"),
+            exhaustedThirdParty
+        ])
+        try expect(allZero.headlineRemaining(at: now) == 0, "all groups exhausted still shows 0%")
+        var fiveHourOnlyGroup = agy([
+            QuotaWindow(id: "f1", label: "Gemini Models · 5 小时", remainingPercent: 65, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 600, bucketID: "gemini-5h", groupName: "Gemini Models"),
+            exhaustedThirdParty
+        ])
+        fiveHourOnlyGroup.updateAntigravityModel("Gemini 3.8 Flash (High)")
+        try expect(fiveHourOnlyGroup.agyDisplayHeadline(at: now)?.windowMinutes == 300 && fiveHourOnlyGroup.headlineRemaining(at: now) == 65, "matched 5h-only group falls back to 5h instead of borrowing another group")
+
+        // Terminal-session model change without updating settings.json: if configured group is 0%
+        // and another group starts dropping, RefreshLedger tracks the actively consuming group.
+        var ledger = RefreshLedger()
+        ledger.updateAntigravityModel("Claude Sonnet 5.5 (High)")
+        let obs1 = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "fixture", observedAt: now.timeIntervalSince1970 - 5, windows: [
+            QuotaWindow(id: "agy:0:0", label: "Gemini Models · 本周", remainingPercent: 64, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400, bucketID: "gemini-weekly", groupName: "Gemini Models"),
+            exhaustedThirdParty
+        ])
+        ledger.accept(obs1, at: now)
+        try expect(ledger.providers.first { $0.id == "agy" }?.headlineRemaining(at: now) == 0, "before any other group drops, configured 0% group stays 0%")
+        let later = now.addingTimeInterval(30)
+        let obs2 = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "fixture", observedAt: later.timeIntervalSince1970 - 2, windows: [
+            QuotaWindow(id: "agy:0:0", label: "Gemini Models · 本周", remainingPercent: 61, windowMinutes: 10080, resetsAt: later.timeIntervalSince1970 + 86_400, bucketID: "gemini-weekly", groupName: "Gemini Models"),
+            exhaustedThirdParty
+        ])
+        ledger.accept(obs2, at: later)
+        try expect(ledger.providers.first { $0.id == "agy" }?.headlineRemaining(at: later) == 61, "dropping non-matched group overrides stuck 0% headline")
+        let muchLater = later.addingTimeInterval(30)
+        ledger.accept(obs2, at: muchLater)
+        try expect(ledger.providers.first { $0.id == "agy" }?.headlineRemaining(at: muchLater) == 61, "inferred active group stays sticky while configured group remains 0%")
+        ledger.updateAntigravityModel("Gemini 4 Argon (High)")
+        try expect(ledger.providers.first { $0.id == "agy" }?.inferredAgyGroup == nil, "explicit model change clears inferred group")
     }
     static func main() async throws {
         let checks = QuotaTests()
@@ -469,7 +489,7 @@ struct QuotaTests {
         try checks.testIndependentBucketRaisesLowQuota()
         try checks.testProviderLinks()
         try checks.testAgyHeadlineUsesTightestPeriod()
-        try checks.testDeepSeekKeysFlow()
+        try checks.testDeepSeekRefreshInvalidation()
         try checks.testResetDescriptionBeyondADayCarriesDate()
         try checks.testUpdateManifest()
         try checks.testRefreshLedger()

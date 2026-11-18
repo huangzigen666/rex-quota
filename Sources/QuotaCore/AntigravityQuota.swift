@@ -58,7 +58,7 @@ extension QuotaParsing {
                     let periodLabel = minutes == 300 ? "5 小时" : minutes == 10080 ? "本周" : period
                     rows.append(QuotaWindow(id: rowID, label: name + " · " + (relay ? id + " · " : "") + periodLabel,
                         remainingPercent: fraction.map { $0 * 100 }, windowMinutes: minutes, resetsAt: reset,
-                        disabled: disabled, rawPeriod: period, bucketID: id))
+                        disabled: disabled, rawPeriod: period, bucketID: id, groupName: name))
                 } catch {
                     issues.append("\(rowID)：记录格式无效，未采用")
                 }
