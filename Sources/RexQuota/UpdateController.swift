@@ -206,6 +206,10 @@ final class UpdateController: ObservableObject {
     func prepareInstallOnQuit() -> Bool {
         guard let pending else { return false }
         let app = Bundle.main.bundleURL
+        guard app.lastPathComponent == "余量 AI Quota Monitor.app" else {
+            detail = "当前 App 名称与安装目标不一致，请打开下载页手动更新"
+            return false
+        }
         let parent = app.deletingLastPathComponent()
         guard !app.path.contains("/AppTranslocation/"), FileManager.default.isWritableFile(atPath: parent.path) else {
             detail = "当前 App 位置不可写，请打开下载页手动更新"

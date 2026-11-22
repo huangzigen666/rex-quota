@@ -34,6 +34,53 @@ public struct BalanceSpend: Equatable, Sendable {
     }
 }
 
+/// Local history is scoped by a random credential revision, never by a secret.
+public struct DeepSeekBalanceSeries: Codable, Equatable, Sendable {
+    private let schema = 1
+    public let scope: UUID
+    public let currency: String
+    private var readings: [BalanceReading]
+    private var lastObservedAt: Double
+
+    private enum CodingKeys: String, CodingKey { case schema, scope, currency, readings, lastObservedAt }
+    public init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try data.decode(Int.self, forKey: .schema)
+        guard version == 1 else { throw QuotaFailure.invalidResponse }
+        scope = try data.decode(UUID.self, forKey: .scope)
+        currency = try data.decode(String.self, forKey: .currency)
+        readings = try data.decode([BalanceReading].self, forKey: .readings)
+        lastObservedAt = try data.decode(Double.self, forKey: .lastObservedAt)
+        guard ["CNY", "USD"].contains(currency), lastObservedAt.isFinite, readings.count <= 128,
+              readings.allSatisfy({ $0.at.isFinite && $0.at > 0 && $0.at <= lastObservedAt && $0.amount.isFinite && $0.amount >= 0 }),
+              zip(readings, readings.dropFirst()).allSatisfy({ $0.at < $1.at }) else { throw QuotaFailure.invalidResponse }
+    }
+
+    private init(scope: UUID, currency: String) {
+        self.scope = scope; self.currency = currency; readings = []; lastObservedAt = 0
+    }
+
+    public static func recording(_ result: ProviderSnapshot, accepted: Bool, scope: UUID,
+                                 previous: Self?, at now: Date) -> Self? {
+        let time = now.timeIntervalSince1970
+        guard accepted, result.id == "deepseek", result.status == "LIVE", result.source == "GET /user/balance",
+              result.refreshIssue == nil, let observed = result.observedAt, observed > 0, observed <= time, time - observed <= 120,
+              let currency = result.currency, ["CNY", "USD"].contains(currency),
+              let raw = result.balance, let amount = Double(raw), amount.isFinite, amount >= 0 else { return nil }
+        var series = previous.flatMap { $0.scope == scope && $0.currency == currency ? $0 : nil }
+            ?? Self(scope: scope, currency: currency)
+        guard observed > series.lastObservedAt else { return nil }
+        series.readings = BalanceHistory.appending(series.readings, amount: amount, at: Date(timeIntervalSince1970: observed))
+        series.lastObservedAt = observed
+        return series
+    }
+
+    public func spend(at now: Date) -> BalanceSpend? {
+        let cutoff = now.timeIntervalSince1970 - BalanceHistory.retention
+        return BalanceHistory.spend(readings.filter { $0.at >= cutoff }, at: now)
+    }
+}
+
 public enum BalanceHistory {
     /// Keep a bounded window so the file cannot grow without limit on a long-running app.
     public static let retention: TimeInterval = 30 * 24 * 60 * 60
@@ -83,14 +130,13 @@ public enum BalanceHistory {
                 spend += drop
                 spendSeconds += delta
                 counted += 1
-            } else {
+            } else if drop < 0 {
                 skipped += 1
+                observedSeconds -= delta
             }
         }
-        // A measurable interval with no drop is a real observation: the balance was
-        // watched and did not move. Returning nil there would leave the UI stuck on
-        // "观察中" and hide the fact that the account is simply not being used.
-        guard observedSeconds >= minimumInterval, spendSeconds > 0 || counted == 0 else { return nil }
+        // A top-up alone does not establish an unchanged balance.
+        guard observedSeconds >= minimumInterval else { return nil }
         // The rate divides by the time that actually produced the drops, not by the
         // whole observation window: a top-up gap must not dilute the daily average.
         let days = (spendSeconds > 0 ? spendSeconds : observedSeconds) / 86400

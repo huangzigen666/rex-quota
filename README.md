@@ -2,7 +2,7 @@
 
 AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for ChatGPT (Codex), Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
 
-**v0.5.7 / build 21：AGY 切模主值修复与取消 DeepSeek 官网密钥管理。** 修复 AGY 任意一个分组归零后主界面长期显示 `0%` 的问题：主界面优先按当前配置模型匹配对应分组（兼容 `Gemini 4 Hydrogen` 等新模型，且不会跨组被已归零分组拖死）；若配置模型所对应分组已归零且相邻刷新检测到其他分组仍在消耗，会临时跟踪活跃分组；未匹配到模型时优先取非零周额度分组的最低一档。同时取消 DeepSeek 内嵌「官网密钥管理」网页窗口与入口按钮，设置窗恢复「已有 API 密钥」本地输入框与「保存并刷新」，保留余额读取、消耗速度及「去开放平台充值」。
+**v0.5.7 / build 21（本地候选，官网仍为 v0.5.6）。** AGY 优先展示与配置模型唯一匹配的分组。该组为 `0%` 时，只有两次可比的新鲜观察显示唯一备选分组在同一重置周期内下降，才暂时切换主值；实际会话模型与权限仍未确认。DeepSeek 恢复本机密钥录入，消耗速度只用同一凭据、同一币种的成功余额读数，跳过充值区间。ZIP 内安装助手需要显式提供本地归档、哈希和目标版本，不会自行下载旧版。见 [v0.5.7 本地验收](docs/STAGE-21-LOCAL-CANDIDATE.md)。
 
 **v0.5.6 / build 20：DeepSeek 消耗速度。** 详情新增一行消耗速度：用本机记录的真实余额读数之间的差额计算日均消耗，余额未动显示「未变动」，样本不足显示「观察中」。余额接口只返回金额、不返回 token，因此不把余额换算成 token 数——任何换算都必须假设模型价格、输入输出比例与无缓存命中，误差会让一个看起来很精确的数字失真。读数记录在独立的 `balance-history.json`，充值导致的余额上升不计为负消耗。同时修复安装包内嵌脚本：此前包内 `Resources/install.sh` 固化了旧版本 pin，运行后会装回上一版；现在改为本地包模式，执行后装的就是本版本。详见 [DeepSeek 消耗速度](docs/STAGE-20-DEEPSEEK-SPEND-RATE.md)。
 

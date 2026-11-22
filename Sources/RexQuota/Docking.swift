@@ -345,7 +345,9 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
         return window
     }
     func offlineVerificationMenu() -> NSButton? {
-        guard ProcessInfo.processInfo.arguments.contains("--offline-agy"), ProcessInfo.processInfo.arguments.contains("--verify-agy-ui") else { return nil }
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--offline-agy"),
+              arguments.contains("--verify-agy-ui") || arguments.contains("--verify-agy-ui-followup") else { return nil }
         installMenuStrip()
         let buttons = statusItem?.button?.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton } ?? []
         guard let index = QuotaSnapshot.disconnected.providers.firstIndex(where: { $0.id == "agy" }), buttons.indices.contains(index) else {

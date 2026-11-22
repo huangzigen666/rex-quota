@@ -47,19 +47,37 @@ ${mode === 'bad-hash' ? 'printf corrupted > "$out"' : '/bin/cp "$REXQUOTA_TEST_A
   return { dir, env, destination, legacyDestination, mock, run, previous, legacyPrevious, noTemporaryFiles };
 }
 
-test('bundle-installer.sh injects exactly one bundled_mode line', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'rexquota-bundle-test-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bundle = join(dir, 'Test.app');
+function bundledHelper(f) {
+  const bundle = join(f.dir, 'Fixture.app');
   mkdirSync(join(bundle, 'Contents/Resources'), { recursive: true });
+  writeFileSync(join(bundle, 'Contents/Info.plist'), '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.5.7</string></dict></plist>');
   const result = spawnSync('/bin/zsh', [join(root, 'scripts/bundle-installer.sh'), bundle], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  const bundled = readFileSync(join(bundle, 'Contents/Resources/install.sh'), 'utf8');
-  assert.equal(bundled.includes('local bundled_mode=1'), true);
-  const source = readFileSync(installer, 'utf8');
-  const restored = bundled.replace(/^ {2}local bundled_mode=1 .*$/m, '  local bundled_mode=0');
-  assert.equal(restored, source, 'bundled copy must differ only by the bundled_mode value');
-  assert.equal(bundled.split('\n').length, source.split('\n').length, 'no lines may be added or removed');
+  return (...args) => spawnSync('/bin/bash', [join(bundle, 'Contents/Resources/install.sh'), ...args], { encoding: 'utf8', env: f.env, timeout: 30000 });
+}
+
+test('generated helper reports its packaged version and never downloads by default', { skip: process.platform !== 'darwin' }, (t) => {
+  const f = fixture(t, 'download-failure');
+  const run = bundledHelper(f);
+  assert.equal(run('--version').stdout.trim(), '0.5.7');
+  const absent = run();
+  assert.equal(absent.status, 1, absent.stdout);
+  assert.match(absent.stderr, /--archive/);
+  assert.doesNotMatch(absent.stdout, /正在下载/);
+  assert.equal(existsSync(f.destination), false);
+  f.noTemporaryFiles();
+});
+
+test('running legacy app is protected even through an alias', { skip: process.platform !== 'darwin' }, (t) => {
+  const f = fixture(t, 'download-failure');
+  f.legacyPrevious();
+  const alias = join(f.dir, 'alias');
+  symlinkSync(join(f.dir, 'Applications'), alias);
+  f.mock('pgrep', 'printf "4242\\n"');
+  f.mock('ps', `printf '%s\\n' "${join(alias, '余量.app/Contents/MacOS/RexQuota')}"`);
+  const result = f.run();
+  assert.match(result.stderr, /正在从 .*运行，请先退出/);
+  assert.equal(readFileSync(join(f.legacyDestination, 'old-version-marker'), 'utf8'), 'preserve me');
 });
 
 test('help and version do not create an installation', (t) => {
@@ -161,10 +179,12 @@ test('upgrade replaces only the app and retains external preferences', realPacka
 test('failed replacement restores the old app', realPackage, (t) => {
   const f = fixture(t);
   f.previous();
-  f.mock('mv', 'if [[ "$1" == *"/余量 AI Quota Monitor.app" ]]; then exit 73; fi\nexec /bin/mv "$@"');
+  f.legacyPrevious();
+  f.mock('mv', 'if [[ "$1" == */.rexquota-install.*/"余量 AI Quota Monitor.app" ]]; then\n  [[ -f "${1%/*}/previous.app/old-version-marker" && -f "${1%/*}/legacy.app/old-version-marker" ]] || exit 74\n  exit 73\nfi\nexec /bin/mv "$@"');
   const result = f.run();
   assert.equal(result.status, 73, result.stderr);
   assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
+  assert.equal(readFileSync(join(f.legacyDestination, 'old-version-marker'), 'utf8'), 'preserve me');
   f.noTemporaryFiles();
 });
 
@@ -176,33 +196,31 @@ test('archive mode installs a local verified package without network', realPacka
   f.noTemporaryFiles();
 });
 
-test('bundled mode installs without a pinned hash', realPackage, (t) => {
-  const f = fixture(t);
-  const result = f.run('--bundled', '--archive', archive, '--expected-version', installerVersion);
+test('generated helper verifies explicit hash and target version independently of its own version', realPackage, (t) => {
+  const f = fixture(t, 'download-failure');
+  const run = bundledHelper(f);
+  const args = ['--archive', archive, '--expected-version', installerVersion];
+  assert.match(run(...args).stderr, /指定有效的 --sha256/);
+  assert.match(run(...args, '--sha256', '0'.repeat(64)).stderr, /SHA-256 不匹配/);
+  assert.equal(existsSync(f.destination), false);
+  const result = run(...args, '--sha256', digest(archive));
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(f.destination), true);
   f.noTemporaryFiles();
 });
 
-test('--bundled still rejects an explicit wrong hash', realPackage, (t) => {
+test('installer refuses the former hash bypass option', (t) => {
   const f = fixture(t);
-  const result = f.run('--bundled', '--archive', archive, '--sha256', '0'.repeat(64), '--expected-version', installerVersion);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /SHA-256 不匹配/);
+  assert.match(f.run('--bundled').stderr, /未知选项/);
   assert.equal(existsSync(f.destination), false);
-  f.noTemporaryFiles();
 });
 
-test('a local archive without --bundled is still checked against the pin', realPackage, (t) => {
+test('a strict signature with a different team is rejected', realPackage, (t) => {
   const f = fixture(t);
-  const tampered = join(f.dir, 'tampered.zip');
-  const bytes = readFileSync(archive);
-  bytes[bytes.length - 1] ^= 0xff;
-  writeFileSync(tampered, bytes);
-  const result = f.run('--archive', tampered, '--expected-version', installerVersion);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /SHA-256 不匹配/);
-  assert.equal(existsSync(f.destination), false);
+  f.previous();
+  f.mock('codesign', 'if [[ "$1" == -dv ]]; then printf "TeamIdentifier=OTHERTEAM\\n" >&2; fi');
+  assert.match(f.run().stderr, /签名团队不匹配/);
+  assert.equal(readFileSync(join(f.destination, 'old-version-marker'), 'utf8'), 'preserve me');
   f.noTemporaryFiles();
 });
 

@@ -2,7 +2,31 @@ import Foundation
 import Security
 import LocalAuthentication
 import CFNetwork
+import CryptoKit
 import QuotaCore
+
+// Stored with the Keychain item, never in the balance history. The proof lets
+// newer readers reject a scope left behind by old builds that only update data.
+private struct DeepSeekScopeMarker: Codable {
+    let scope: UUID
+    let proof: Data
+
+    init(key: Data) {
+        scope = UUID()
+        proof = Data(HMAC<SHA256>.authenticationCode(for: Self.context(scope), using: SymmetricKey(data: key)))
+    }
+
+    func matches(_ key: Data) -> Bool {
+        HMAC<SHA256>.isValidAuthenticationCode(proof, authenticating: Self.context(scope), using: SymmetricKey(data: key))
+    }
+
+    private static func context(_ scope: UUID) -> Data { Data("rex-quota.balance-history.v1:\(scope.uuidString)".utf8) }
+}
+
+package struct DeepSeekCredential: Equatable, Sendable {
+    fileprivate let key: String
+    package let scope: UUID?
+}
 
 public enum Credentials {
     public static let service = "local.rex.quota.deepseek"
@@ -15,6 +39,10 @@ public enum Credentials {
     // A test seam at the Security boundary; production always uses SecItemCopyMatching.
     package static func read(service: String, account: String? = nil,
                      copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus) -> Data? {
+        readItem(service: service, account: account, attributes: false, copyMatching: copyMatching) as? Data
+    }
+    private static func readItem(service: String, account: String? = nil, attributes: Bool,
+                                 copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus) -> CFTypeRef? {
         keychainLock.lock()
         defer { keychainLock.unlock() }
         // LAContext suppresses modern authentication, but file-based macOS keychains
@@ -31,18 +59,34 @@ public enum Credentials {
             // false. The query itself must also explicitly refuse authentication UI.
             kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
         if let account { query[kSecAttrAccount as String] = account }
+        if attributes { query[kSecReturnAttributes as String] = true }
         var result: CFTypeRef?
         guard copyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        return result
+    }
+    package static func deepSeekCredential(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                           copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching) -> DeepSeekCredential? {
+        let item = readItem(service: service, account: "api-key", attributes: true, copyMatching: copyMatching) as? [String: Any]
+        if let data = item?[kSecValueData as String] as? Data, let key = String(data: data, encoding: .utf8), !key.isEmpty {
+            let marker = (item?[kSecAttrGeneric as String] as? Data).flatMap { try? JSONDecoder().decode(DeepSeekScopeMarker.self, from: $0) }
+            return DeepSeekCredential(key: key, scope: marker.flatMap { $0.matches(data) ? $0.scope : nil })
+        }
+        return environment["DEEPSEEK_API_KEY"].flatMap { $0.isEmpty ? nil : DeepSeekCredential(key: $0, scope: nil) }
     }
     public static func saveDeepSeek(_ key: String) -> Bool {
+        saveDeepSeek(key, update: SecItemUpdate, add: SecItemAdd)
+    }
+    package static func saveDeepSeek(_ key: String, update: (CFDictionary, CFDictionary) -> OSStatus,
+                                    add: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus) -> Bool {
         keychainLock.lock()
         defer { keychainLock.unlock() }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "api-key"]
-        let changes: [String: Any] = [kSecValueData as String: Data(key.utf8)]
-        let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        let keyData = Data(key.utf8)
+        guard let marker = try? JSONEncoder().encode(DeepSeekScopeMarker(key: keyData)) else { return false }
+        let changes: [String: Any] = [kSecValueData as String: keyData, kSecAttrGeneric as String: marker]
+        let status = update(query as CFDictionary, changes as CFDictionary)
         if status == errSecItemNotFound {
-            return SecItemAdd(query.merging(changes) { _, new in new }.merging([kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { _, new in new } as CFDictionary, nil) == errSecSuccess
+            return add(query.merging(changes) { _, new in new }.merging([kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { _, new in new } as CFDictionary, nil) == errSecSuccess
         }
         return status == errSecSuccess
     }
@@ -156,11 +200,7 @@ public struct ProviderClient: Sendable {
                 let raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: env, timeout: 40)
                 return try QuotaParsing.agyCommand(raw, currentModel: currentModel)
             case "deepseek":
-                let saved = Credentials.read(service: Credentials.service, account: "api-key").flatMap { String(data: $0, encoding: .utf8) }
-                guard let key = saved ?? environment["DEEPSEEK_API_KEY"], !key.isEmpty else {
-                    return QuotaParsing.unavailable(id, status: "BLOCKED_INPUT", note: "密钥未保存或钥匙串暂不可读；已跳过读取，不弹出密码框", source: "DeepSeek 官方 API")
-                }
-                return try QuotaParsing.deepseek(await request("https://api.deepseek.com/user/balance", token: key))
+                return await readDeepSeek().snapshot
             case "grok":
                 if let relay = try relay("grok") { return relay }
                 return QuotaParsing.unavailable(id, status: "UNSUPPORTED", note: "Grok Bot 自动额度来源尚未验证；不会读取聊天或浏览器凭据", source: "Grok Bot · Usage & Billing")
@@ -169,6 +209,28 @@ public struct ProviderClient: Sendable {
         } catch {
             let reason = error as? QuotaFailure ?? (error is CancellationError ? .cancelled : .network)
             return QuotaParsing.unavailable(id, status: reason == .needsAuth ? "NEEDS_AUTH" : "ERROR", note: reason.note)
+        }
+    }
+    package func readDeepSeek() async -> (snapshot: ProviderSnapshot, credential: DeepSeekCredential?) {
+        await Self.readDeepSeek(credential: { Credentials.deepSeekCredential(environment: environment) }, fetch: {
+            try await request("https://api.deepseek.com/user/balance", token: $0)
+        })
+    }
+    package static func readDeepSeek(credential: () -> DeepSeekCredential?, fetch: (String) async throws -> Data) async -> (snapshot: ProviderSnapshot, credential: DeepSeekCredential?) {
+        guard let selected = credential() else {
+            return (QuotaParsing.unavailable("deepseek", status: "BLOCKED_INPUT", note: "密钥未保存或钥匙串暂不可读；已跳过读取，不弹出密码框", source: "DeepSeek 官方 API"), nil)
+        }
+        func failed(_ note: String) -> ProviderSnapshot {
+            QuotaParsing.unavailable("deepseek", status: "ERROR", note: note, source: "DeepSeek 官方 API")
+        }
+        do {
+            let data = try await fetch(selected.key)
+            try Task.checkCancellation()
+            guard selected == credential() else { return (failed("凭据已变化，已丢弃本次读数"), nil) }
+            return (try QuotaParsing.deepseek(data), selected)
+        } catch {
+            let reason = error as? QuotaFailure ?? (error is CancellationError ? .cancelled : .network)
+            return (failed(reason.note), nil)
         }
     }
     private func relay(_ id: String) throws -> ProviderSnapshot? {

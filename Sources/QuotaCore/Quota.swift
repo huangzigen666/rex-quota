@@ -58,6 +58,7 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var agyObservation: Bool?
     public var agyIssues: [String]?
     public var inferredAgyGroup: String?
+    var inferredAgyUntil: Double?
     public var agySummary: String {
         let model = agyModel.map { "配置模型：\($0) · " } ?? ""
         return model + "未确认对应额度 · 权限未确认 · 账户未核验"
@@ -91,9 +92,21 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         /// Period whose constraint produced the value (for example 300 or 10080).
         public var windowMinutes: Int?
         public var label: String
+        public enum Basis: Sendable { case overview, configured, observedChange }
         public var matchedGroup: String?
-        public init(value: Double, windowMinutes: Int?, label: String, matchedGroup: String? = nil) {
-            self.value = value; self.windowMinutes = windowMinutes; self.label = label; self.matchedGroup = matchedGroup
+        public var basis: Basis
+        public init(value: Double, windowMinutes: Int?, label: String, matchedGroup: String? = nil, basis: Basis = .overview) {
+            self.value = value; self.windowMinutes = windowMinutes; self.label = label; self.matchedGroup = matchedGroup; self.basis = basis
+        }
+        public func agyExplanation(configuredModel: String?) -> String {
+            switch basis {
+            case .observedChange:
+                return "配置组为 0%，观察到「\(matchedGroup ?? "")」同周期额度下降，暂显示该组\(label)额度；会话模型未确认"
+            case .configured:
+                return "按配置模型（\(configuredModel ?? "")）匹配「\(matchedGroup ?? "")」的\(label)额度；会话模型未确认"
+            case .overview:
+                return "额度概览：按\(label)取可用分组的最低一档；有非零分组时跳过已归零分组"
+            }
         }
     }
     /// One number for a provider whose buckets have no official exchange rate.
@@ -109,28 +122,21 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     }
     public func agyDisplayHeadline(at now: Date) -> Headline? {
         guard id == "agy" else { return nil }
-        if let inferred = inferredAgyGroup {
-            let groupWindows = windows.filter { $0.resolvedAgyGroupName == inferred }
-            if let headline = Self.agyGroupHeadline(in: groupWindows, groupName: inferred, at: now, weeklyOnly: false) {
-                return headline
+        if let model = agyModel, let matched = Self.agyMatchedGroup(in: windows, for: model),
+           var headline = Self.agyGroupHeadline(in: matched.windows, groupName: matched.name, at: now, weeklyOnly: false) {
+            if headline.value == 0, let inferred = inferredAgyGroup, let until = inferredAgyUntil, now.timeIntervalSince1970 < until,
+               var alternative = Self.agyGroupHeadline(in: windows.filter { $0.resolvedAgyGroupName == inferred }, groupName: inferred, at: now, weeklyOnly: false),
+               alternative.value > 0 {
+                alternative.basis = .observedChange
+                return alternative
             }
-        }
-        if let model = agyModel, let matched = Self.agyMatchedGroup(in: windows, for: model) {
-            return Self.agyGroupHeadline(in: matched.windows, groupName: matched.name, at: now, weeklyOnly: false)
+            headline.basis = .configured
+            return headline
         }
         return agyWeekly(at: now)
     }
     public func agyWeekly(at now: Date) -> Headline? {
         guard id == "agy" else { return nil }
-        if let inferred = inferredAgyGroup {
-            let groupWindows = windows.filter { $0.resolvedAgyGroupName == inferred }
-            if let headline = Self.agyGroupHeadline(in: groupWindows, groupName: inferred, at: now, weeklyOnly: true) {
-                return headline
-            }
-        }
-        if let model = agyModel, let matched = Self.agyMatchedGroup(in: windows, for: model) {
-            return Self.agyGroupHeadline(in: matched.windows, groupName: matched.name, at: now, weeklyOnly: true)
-        }
         let groups = Self.agyGroupedWindows(in: windows)
         let weeklyPerGroup = groups.compactMap { Self.agyGroupHeadline(in: $0.windows, groupName: nil, at: now, weeklyOnly: true) }
         if let positive = weeklyPerGroup.filter({ $0.value > 0 }).min(by: { $0.value < $1.value }) {
@@ -174,6 +180,7 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         guard !modelTokens.isEmpty else { return nil }
         let isThirdPartyModel = !modelTokens.isDisjoint(with: thirdPartyModelTokens)
         var best: (score: Int, group: (name: String, windows: [QuotaWindow]))?
+        var tied = false
         for group in agyGroupedWindows(in: windows) {
             let nameTokens = Set(agyTokens(group.name))
             let bucketTokens = Set(group.windows.flatMap { agyTokens($0.bucketID ?? "") })
@@ -192,15 +199,21 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
                 score = overlap.count * 10 + modelTokens.intersection(nameTokens).count
             }
             if best == nil || score > best!.score {
-                best = (score, group)
-            }
+                best = (score, group); tied = false
+            } else if score == best?.score { tied = true }
         }
-        return best?.group
+        guard !tied, let group = best?.group, agyGroupIsUnambiguous(group.windows) else { return nil }
+        return group
     }
-    static func agyGroupHeadlineValue(in groupWindows: [QuotaWindow], at now: Date) -> Double? {
-        agyGroupHeadline(in: groupWindows, groupName: nil, at: now, weeklyOnly: false)?.value
+    static func agyGroupIsUnambiguous(_ rows: [QuotaWindow]) -> Bool {
+        let positionalGroups = Set(rows.compactMap { row -> Substring? in
+            guard row.id.hasPrefix("agy:"), let end = row.id.lastIndex(of: ":") else { return nil }
+            return row.id[..<end]
+        })
+        let ids = rows.compactMap(\.bucketID)
+        return positionalGroups.count <= 1 && Set(ids).count == ids.count
     }
-    private static func agyGroupHeadline(in groupWindows: [QuotaWindow], groupName: String?, at now: Date, weeklyOnly: Bool) -> Headline? {
+    static func agyGroupHeadline(in groupWindows: [QuotaWindow], groupName: String?, at now: Date, weeklyOnly: Bool) -> Headline? {
         if var weekly = agyConstraint(in: groupWindows, at: now, matching: 10080) {
             weekly.matchedGroup = groupName
             return weekly
@@ -245,7 +258,7 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         guard id == "agy" else { return }
         let trimmed = modelName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = trimmed.flatMap { $0.isEmpty ? nil : $0 }
-        if normalized != agyModel { inferredAgyGroup = nil }
+        if normalized != agyModel { inferredAgyGroup = nil; inferredAgyUntil = nil }
         agyModel = normalized
         primaryWindowID = nil
         note = agySummary
@@ -257,14 +270,14 @@ public struct RefreshLedger: Sendable {
     public private(set) var failures: [String: Int] = [:]
     public private(set) var due: [String: Double] = [:]
     private var agyModel: String?
-    private var inferredAgyGroup: String?
+    private var agyObservationModel: String?
     public init(providers: [ProviderSnapshot] = QuotaSnapshot.disconnected.providers) {
         self.providers = providers.map { $0.id == "agy" ? QuotaSnapshot.disconnected.providers[2] : $0 }
     }
     public mutating func updateAntigravityModel(_ modelName: String?) {
         let trimmed = modelName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = trimmed.flatMap { $0.isEmpty ? nil : $0 }
-        if normalized != agyModel { inferredAgyGroup = nil }
+        if normalized != agyModel { agyObservationModel = nil }
         agyModel = normalized
         guard let index = providers.firstIndex(where: { $0.id == "agy" }) else { return }
         providers[index].updateAntigravityModel(normalized)
@@ -278,7 +291,7 @@ public struct RefreshLedger: Sendable {
     public mutating func markDue(_ id: String, at now: Date) {
         due[id] = now.timeIntervalSince1970
     }
-    public mutating func accept(_ value: ProviderSnapshot, at now: Date) {
+    @discardableResult public mutating func accept(_ value: ProviderSnapshot, at now: Date) -> Bool {
         var incoming = value
         if incoming.id == "agy" {
             if let observed = incoming.observedAt, !observed.isFinite || observed <= 0 || now.timeIntervalSince1970 - observed > 120 {
@@ -286,34 +299,25 @@ public struct RefreshLedger: Sendable {
             }
             incoming.updateAntigravityModel(agyModel)
         }
-        guard let index = providers.firstIndex(where: { $0.id == incoming.id }) else { return }
+        guard let index = providers.firstIndex(where: { $0.id == incoming.id }) else { return false }
         let valid = (incoming.status == "LIVE" || incoming.status == "SNAPSHOT") && incoming.observedAt != nil
             && incoming.observedAt! <= now.timeIntervalSince1970 + 5 && (!incoming.windows.isEmpty || incoming.balance != nil || (incoming.id == "agy" && incoming.agyObservation == true))
         if valid {
-            // Re-reading an older relay must never roll back a newer observation.
-            if let oldTime = providers[index].observedAt, let newTime = incoming.observedAt, newTime < oldTime { return }
+            let previous = providers[index]
+            if let oldTime = previous.observedAt, let newTime = incoming.observedAt,
+               newTime < oldTime || (newTime == oldTime && ["agy", "deepseek"].contains(incoming.id)) { return false }
             if incoming.id == "agy" {
-                let previous = providers[index]
-                if let model = agyModel, let matched = ProviderSnapshot.agyMatchedGroup(in: incoming.windows, for: model) {
-                    let matchedRemaining = ProviderSnapshot.agyGroupHeadlineValue(in: matched.windows, at: now)
-                    if matchedRemaining == nil || matchedRemaining == 0 {
-                        if let dropped = Self.detectConsumingGroup(previous: previous, current: incoming, excluding: matched.name, at: now) {
-                            inferredAgyGroup = dropped
-                        } else if let existing = inferredAgyGroup {
-                            let existingWindows = incoming.windows.filter { $0.resolvedAgyGroupName == existing }
-                            if let remaining = ProviderSnapshot.agyGroupHeadlineValue(in: existingWindows, at: now), remaining > 0 {
-                                inferredAgyGroup = existing
-                            } else {
-                                inferredAgyGroup = nil
-                            }
-                        }
-                    } else {
-                        inferredAgyGroup = nil
-                    }
-                } else {
-                    inferredAgyGroup = nil
+                incoming.inferredAgyGroup = nil
+                incoming.inferredAgyUntil = nil
+                // A late response can supply display rows but not seed a comparison
+                // under a configuration it did not observe.
+                let contextMatches = value.agyModel == agyModel
+                if contextMatches, agyObservationModel == agyModel,
+                   let evidence = Self.detectAgyChange(previous: previous, current: incoming, at: now) {
+                    incoming.inferredAgyGroup = evidence.group
+                    incoming.inferredAgyUntil = evidence.until
                 }
-                incoming.inferredAgyGroup = inferredAgyGroup
+                agyObservationModel = contextMatches ? agyModel : nil
             }
             providers[index] = incoming; failures[incoming.id] = 0
             var delay: Double = incoming.id == "deepseek" ? 120 : 60
@@ -324,6 +328,7 @@ public struct RefreshLedger: Sendable {
                 delay = min(delay, max(5, reset - now.timeIntervalSince1970 + 1))
             }
             due[incoming.id] = now.timeIntervalSince1970 + delay
+            return true
         } else {
             let count = min(6, (failures[incoming.id] ?? 0) + 1); failures[incoming.id] = count
             // Auth/input gaps don't disappear by hammering the server.
@@ -332,36 +337,53 @@ public struct RefreshLedger: Sendable {
             due[incoming.id] = now.timeIntervalSince1970 + delay
             if incoming.id == "agy" {
                 // No account identity: failure must not refill values from a previous observation.
-                inferredAgyGroup = nil
                 providers[index] = incoming
             } else if providers[index].observedAt != nil, providers[index].status == "LIVE" || providers[index].status == "SNAPSHOT" {
                 providers[index].refreshIssue = incoming.note.isEmpty ? "本次读取失败" : incoming.note
             } else { providers[index] = incoming }
+            return false
         }
     }
-    private static func detectConsumingGroup(previous: ProviderSnapshot, current: ProviderSnapshot, excluding: String, at now: Date) -> String? {
-        guard previous.status == "LIVE" || previous.status == "SNAPSHOT" else { return nil }
-        var best: (drop: Double, positive: Bool, group: String)?
-        for window in current.windows {
-            let group = window.resolvedAgyGroupName
-            guard group != excluding, let newVal = window.usableRemaining(at: now) else { continue }
-            guard let oldWindow = previous.windows.first(where: {
-                $0.resolvedAgyGroupName == group && $0.bucketID == window.bucketID && $0.windowMinutes == window.windowMinutes
-            }), let oldVal = oldWindow.usableRemaining(at: now) else { continue }
-            let drop = oldVal - newVal
-            guard drop > 0.0001 else { continue }
-            let positive = newVal > 0
-            if let currentBest = best {
-                if positive != currentBest.positive {
-                    if positive { best = (drop, positive, group) }
-                } else if drop > currentBest.drop {
-                    best = (drop, positive, group)
+    private static func detectAgyChange(previous: ProviderSnapshot, current: ProviderSnapshot, at now: Date) -> (group: String, until: Double)? {
+        let time = now.timeIntervalSince1970
+        guard previous.status == current.status, !current.source.isEmpty, previous.source == current.source,
+              previous.refreshIssue == nil, current.refreshIssue == nil,
+              previous.agyIssues?.isEmpty != false, current.agyIssues?.isEmpty != false,
+              let before = previous.observedAt, let after = current.observedAt,
+              before > 0, before >= time - 120, before < after, after <= time,
+              let model = current.agyModel, previous.agyModel == model,
+              let configured = ProviderSnapshot.agyMatchedGroup(in: current.windows, for: model),
+              ProviderSnapshot.agyGroupHeadline(in: configured.windows, groupName: configured.name, at: now, weeklyOnly: false)?.value == 0 else { return nil }
+        let oldGroups = Dictionary(grouping: previous.windows, by: \.resolvedAgyGroupName)
+        let groups = Dictionary(grouping: current.windows, by: \.resolvedAgyGroupName)
+        var candidate: (group: String, until: Double)?
+        var sawDrop = false
+        for (name, rows) in groups where name != configured.name {
+            guard let old = oldGroups[name], ProviderSnapshot.agyGroupIsUnambiguous(rows), ProviderSnapshot.agyGroupIsUnambiguous(old),
+                  let headline = ProviderSnapshot.agyGroupHeadline(in: rows, groupName: name, at: now, weeklyOnly: false),
+                  let period = headline.windowMinutes else { continue }
+            let currentRows = rows.filter { $0.windowMinutes == period && $0.disabled != true }
+            let oldRows = old.filter { $0.windowMinutes == period && $0.disabled != true }
+            guard currentRows.count == oldRows.count else { continue }
+            var resetLimit = after + 120
+            var fell = false
+            var comparable = true
+            for row in currentRows {
+                guard let id = row.bucketID, !id.isEmpty, let reset = row.resetsAt, reset.isFinite, reset > time,
+                      let prior = oldRows.first(where: { $0.bucketID == id }), prior.resetsAt == reset,
+                      let a = prior.usableRemaining(at: now), let b = row.usableRemaining(at: now), b <= a else {
+                    comparable = false; break
                 }
-            } else {
-                best = (drop, positive, group)
+                resetLimit = min(resetLimit, reset)
+                fell = fell || a - b > 0.0001
+            }
+            if comparable && fell {
+                guard !sawDrop else { return nil }
+                sawDrop = true
+                if headline.value > 0 { candidate = (name, resetLimit) }
             }
         }
-        return best?.group
+        return candidate
     }
     public func ready(at now: Date) -> [String] {
         providers.filter { (due[$0.id] ?? 0) <= now.timeIntervalSince1970 }.map(\.id)

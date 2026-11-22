@@ -19,9 +19,14 @@ final class QuotaStore: ObservableObject {
     @Published var offlineUIClock: Date?
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
     var displaySnapshot: QuotaSnapshot { ProcessInfo.processInfo.arguments.contains("--offline-agy") ? snapshot : demo ? demoSnapshot : snapshot }
-    /// DeepSeek spend rate derived from recorded balances; nil until two usable readings exist.
-    @Published private(set) var deepSeekSpend: BalanceSpend?
-    private var balanceReadings: [BalanceReading] = []
+    @Published private var balanceSeries: DeepSeekBalanceSeries?
+    func deepSeekSpend(currency: String?, at now: Date) -> BalanceSpend? {
+        guard !demo, let balanceSeries, balanceSeries.currency == currency else { return nil }
+        return balanceSeries.spend(at: now)
+    }
+    private var savedBalanceSeries: DeepSeekBalanceSeries?
+    private var balanceCredential: DeepSeekCredential?
+    private var sessionBalanceScope = UUID()
     private var balanceHistoryURL: URL { stateDirectory.appendingPathComponent("balance-history.json") }
     private let snapshotURL: URL
     let stateDirectory: URL
@@ -160,15 +165,33 @@ final class QuotaStore: ObservableObject {
         let revision = deepSeekRevision.value
         let client = ProviderClient(stateDirectory: stateDirectory, proxy: proxy)
         operation = Task { @MainActor [weak self] in
-            await withTaskGroup(of: ProviderSnapshot.self) { group in
-                for id in ids { group.addTask { await client.read(id) } }
-                for await result in group {
+            await withTaskGroup(of: (ProviderSnapshot, DeepSeekCredential?).self) { group in
+                for id in ids {
+                    group.addTask {
+                        if id == "deepseek" { return await client.readDeepSeek() }
+                        return (await client.read(id), nil)
+                    }
+                }
+                for await (result, credential) in group {
                     guard !Task.isCancelled, let self, self.generation == token else { group.cancelAll(); continue }
                     // A save may land while this read is in flight; its balance belongs to
                     // the previous key and must not be shown for the new one.
-                    if result.id == "deepseek", !self.deepSeekRevision.accepts(revision) { continue }
+                    if result.id == "deepseek" {
+                        guard self.deepSeekRevision.accepts(revision) else { continue }
+                        if let credential, credential != Credentials.deepSeekCredential() {
+                            self.balanceCredential = nil
+                            self.balanceSeries = nil
+                            self.savedBalanceSeries = nil
+                            self.ledger.invalidateDeepSeek(at: Date())
+                            self.snapshot = QuotaSnapshot(providers: self.ledger.providers)
+                            self.saveSnapshot()
+                            continue
+                        }
+                    }
                     if result.id == "agy" { self.checkAntigravityModelChange() }
-                    self.ledger.accept(result, at: Date())
+                    let now = Date()
+                    let accepted = self.ledger.accept(result, at: now)
+                    if let credential { self.recordDeepSeekBalance(result, accepted: accepted, credential: credential, at: now) }
                     self.snapshot = QuotaSnapshot(providers: self.ledger.providers)
                     self.saveSnapshot()
                 }
@@ -196,30 +219,30 @@ final class QuotaStore: ObservableObject {
         guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         var persisted = snapshot
         persisted.providers = persisted.providers.map { $0.id == "agy" ? QuotaSnapshot.disconnected.providers[2] : $0 }
-        recordDeepSeekBalance(at: Date())
         do { try write(persisted, to: snapshotURL) }
         catch { message = "本次值已显示，本机缓存未能保存" }
     }
-    /// Balance movements are the only spend evidence available; the official endpoint
-    /// reports a total, not token usage. Recording is skipped for demo, offline and
-    /// isolated runs so those never pollute the real history.
-    private func recordDeepSeekBalance(at now: Date) {
-        guard !demo, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
-        guard let provider = snapshot.providers.first(where: { $0.id == "deepseek" }),
-              provider.status == "LIVE", let raw = provider.balance, let amount = Double(raw) else { return }
-        let updated = BalanceHistory.appending(balanceReadings, amount: amount, at: now)
-        guard updated != balanceReadings else { return }
-        balanceReadings = updated
-        deepSeekSpend = BalanceHistory.spend(updated, at: now)
-        do { try write(updated, to: balanceHistoryURL) }
-        catch { deepSeekSpend = BalanceHistory.spend(updated, at: now) }
+    private func recordDeepSeekBalance(_ result: ProviderSnapshot, accepted: Bool, credential: DeepSeekCredential, at now: Date) {
+        guard accepted else { return }
+        if balanceCredential != credential {
+            balanceCredential = credential
+            sessionBalanceScope = UUID()
+            balanceSeries = nil
+        }
+        let scope = credential.scope ?? sessionBalanceScope
+        let previous = balanceSeries ?? (credential.scope == nil ? nil : savedBalanceSeries)
+        guard let series = DeepSeekBalanceSeries.recording(result, accepted: accepted, scope: scope, previous: previous, at: now) else { return }
+        balanceSeries = series
+        if credential.scope != nil {
+            do {
+                try write(series, to: balanceHistoryURL)
+                savedBalanceSeries = series
+            } catch { message = "本次余额已显示，消耗历史未能保存" }
+        }
     }
     private func loadBalanceHistory() {
-        guard !demo else { return }
-        guard let data = try? Data(contentsOf: balanceHistoryURL),
-              let stored = try? JSONDecoder().decode([BalanceReading].self, from: data) else { return }
-        balanceReadings = stored
-        deepSeekSpend = BalanceHistory.spend(stored, at: Date())
+        guard !demo, let data = try? Data(contentsOf: balanceHistoryURL), data.count <= 64 * 1024 else { return }
+        savedBalanceSeries = try? JSONDecoder().decode(DeepSeekBalanceSeries.self, from: data)
     }
     func saveConnection(key: String, proxy proposed: String) {
         guard !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
@@ -236,6 +259,9 @@ final class QuotaStore: ObservableObject {
                 settingsMessage = "密钥未能保存到本机钥匙串"; return
             }
             deepSeekRevision.didSave()
+            balanceCredential = nil
+            balanceSeries = nil
+            savedBalanceSeries = nil
             ledger.invalidateDeepSeek(at: Date())
             snapshot = QuotaSnapshot(providers: ledger.providers)
             saveSnapshot()

@@ -187,7 +187,10 @@ struct RailDetails: View {
     /// interval, so a single reading is never shown as a rate.
     private var deepSeekSpendLine: String {
         let symbol = provider.currency == "USD" ? "$" : "¥"
-        guard let spend = keyStore?.deepSeekSpend else { return "消耗速度：观察中，需要至少两次不同余额的读数" }
+        guard provider.freshness(at: now) == "LIVE",
+              let spend = keyStore?.deepSeekSpend(currency: provider.currency, at: now) else {
+            return "消耗速度：观察中，需要同一凭据和币种下的有效余额读数"
+        }
         if spend.isFlat { return "消耗速度：近 \(Int(spend.observedDays.rounded())) 天余额未变动" }
         return "消耗速度：约 \(BalanceHistory.spendDescription(spend, symbol: symbol)) · 依据 \(spend.readingCount) 次余额读数"
     }
@@ -250,23 +253,12 @@ struct RailDetails: View {
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if provider.id == "agy", let headline = provider.agyDisplayHeadline(at: now) {
-                // The big number is one pool, not a merged tank: say which one and what it is not.
+            if let headline = agyHeadline {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("取数规则").font(.system(size: 12, weight: .medium))
-                    if let inferred = provider.inferredAgyGroup, provider.agyModel != nil {
-                        Text("配置模型对应分组已归零，检测到「\(inferred)」额度变动，暂按该分组 \(headline.label) 展示；组与周期之间不换算")
-                            .font(.system(size: 10)).foregroundStyle(palette.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if let matchedGroup = headline.matchedGroup, let model = provider.agyModel {
-                        Text("按配置模型（\(model)）匹配「\(matchedGroup)」的 \(headline.label) 额度；组与周期之间没有官方换算，不与其他分组或周期合并")
-                            .font(.system(size: 10)).foregroundStyle(palette.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text("按 " + headline.label + " 周期取可用分组的最低一档（存在其他可用分组时跳过已归零分组）；组与周期之间没有官方换算，不与其他周期合并")
-                            .font(.system(size: 10)).foregroundStyle(palette.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text(headline.agyExplanation(configuredModel: provider.agyModel) + "；分组与周期不换算")
+                        .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 11).padding(.vertical, 9)
                 .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

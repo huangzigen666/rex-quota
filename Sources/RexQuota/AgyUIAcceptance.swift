@@ -26,10 +26,10 @@ func verifyOfflineAgyUI(store: QuotaStore) async throws {
         return row
     }
     func group(_ name: String, _ rows: [[String: Any]]) -> [String: Any] { ["name": name, "buckets": rows] }
-    func snapshot(_ id: String, _ groups: [[String: Any]], model: String?) throws -> (ProviderSnapshot, Data) {
+    func snapshot(_ id: String, _ groups: [[String: Any]], model: String?, offset: Double = 0) throws -> (ProviderSnapshot, Data) {
         let input: [String: Any] = ["status": "SUCCESS", "num_turns": 0, "command": ["name": "usage", "data": ["groups": groups]]]
         let data = try JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])
-        var provider = try QuotaParsing.agyCommand(data, at: t0.addingTimeInterval(-5), currentModel: model)
+        var provider = try QuotaParsing.agyCommand(data, at: t0.addingTimeInterval(offset - 5), currentModel: model)
         provider.source = "合成 UI 验收 / " + id
         return (provider, data)
     }
@@ -113,19 +113,46 @@ func verifyOfflineAgyUI(store: QuotaStore) async throws {
         ("S09", "after", [group("重置对照", [bucket("expires", 0.73, reset: t0.timeIntervalSince1970 + 10), bucket("normal", 0.61)])], nil, 11),
         ("S10", "mixed", [group("入口一致", [bucket("disabled", 0.83, disabled: true), bucket("enabled", 0.61)])], nil, 0),
         ("S10", "empty", [], nil, 0),
-        // Both periods present: the rail must show the weekly pool (33%), never the 5h 64%,
-        // and the Argon 48% week must not be averaged in.
         ("S11", "weekly", [group("Gemini Models", [bucket("5h", 0.64, period: "5h"), bucket("week", 0.33)]),
-                            group("Gemini 4 Argon", [bucket("argon", 0.48)])], "Gemini 4 Argon (High)", 0)
+                            group("Gemini 4 Argon", [bucket("argon", 0.48)])], nil, 0),
+        ("S11", "configured", [group("Gemini Models", [bucket("week", 0.33)]),
+                                group("Gemini 4 Argon", [bucket("argon", 0.48)])], "Gemini 4 Argon (High)", 0),
+        ("S12", "before", [group("Claude and GPT models", [bucket("3p", 0.0)]),
+                            group("Gemini Models", [bucket("gemini", 0.64)])], "Claude Sonnet", 0),
+        ("S12", "observed", [group("Claude and GPT models", [bucket("3p", 0.0)]),
+                              group("Gemini Models", [bucket("gemini", 0.61)])], "Claude Sonnet", 30),
+        ("S12", "expired", [], "Claude Sonnet", 150)
     ]
     for dark in (followup ? [true] : [false, true]) {
         store.theme = dark ? 2 : 1
         let theme = dark ? "dark" : "light"
+        var ledger = RefreshLedger()
         for (id, phase, groups, model, delta) in cases {
-            if followup && id != "S08" { continue }
+            if followup && !["S08", "S11", "S12"].contains(id) { continue }
             await closeDetail()
-            let (provider, input) = try snapshot(id, groups, model: model)
+            let (parsed, input) = try snapshot(id, groups, model: model, offset: delta)
             let clock = t0.addingTimeInterval(delta)
+            var provider = parsed
+            if id == "S12" {
+                ledger.updateAntigravityModel(model)
+                // The final phase advances only the clock; it is not an empty refresh.
+                if phase != "expired", !ledger.accept(parsed, at: clock) { throw QuotaFailure.invalidResponse }
+                guard let latest = ledger.providers.first(where: { $0.id == "agy" }) else { throw QuotaFailure.invalidResponse }
+                provider = latest
+            }
+            let headline = provider.agyDisplayHeadline(at: clock)
+            if id == "S11" || id == "S12" {
+                let expectedValue: Double = id == "S11" ? (phase == "weekly" ? 33 : 48) : (phase == "observed" ? 61 : 0)
+                let expectedBasis: ProviderSnapshot.Headline.Basis = phase == "weekly" ? .overview : phase == "observed" ? .observedChange : .configured
+                guard let headline, headline.windowMinutes == 10080, headline.basis == expectedBasis,
+                      abs(headline.value - expectedValue) < 0.001,
+                      remainingText(provider, now: clock) == QuotaFormatting.percent(expectedValue) else {
+                    print("Unexpected headline for \(id)-\(phase): \(String(describing: headline))")
+                    throw QuotaFailure.invalidResponse
+                }
+                events.append(["action": "assert-headline", "scenario": id, "phase": phase, "value": headline.value,
+                               "basis": String(describing: headline.basis), "explanation": headline.agyExplanation(configuredModel: model)])
+            }
             store.offlineUIClock = clock
             store.snapshot = QuotaSnapshot(generatedAt: clock.timeIntervalSince1970, providers: QuotaSnapshot.disconnected.providers.map { $0.id == "agy" ? provider : $0 })
             let prefix = "\(id)-\(phase)-\(theme)"
@@ -150,7 +177,7 @@ func verifyOfflineAgyUI(store: QuotaStore) async throws {
                     if target == maxY { break }; y += step
                 }
             }
-            if id == "S10" {
+            if id == "S10" || id == "S12" {
                 await closeDetail()
                 print("OFFLINE_MENU_START \(prefix)")
                 guard let menu = PanelController.shared.offlineVerificationMenu() else { throw QuotaFailure.invalidResponse }

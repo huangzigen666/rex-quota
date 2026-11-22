@@ -5,9 +5,19 @@ set -eu
 task_root="${0:A:h:h}"
 cd "$task_root"
 version="$(plutil -extract CFBundleShortVersionString raw packaging/Info.plist)"
+output="$task_root/artifacts"
 scratch="$task_root/.build-universal"
-app="$task_root/artifacts/余量 AI Quota Monitor-v$version.app"
-zip="$task_root/artifacts/AI-Quota-Monitor-v$version-macos-universal.zip"
+if (( $# )); then
+  if (( $# != 2 )) || [[ "$1" != --candidate ]] || [[ ! "$2" =~ '^[A-Za-z0-9][A-Za-z0-9._-]*$' ]]; then
+    print -u2 'Usage: build-release.sh [--candidate NEW-DIRECTORY-NAME]'; exit 2
+  fi
+  [[ -d "$output" && ! -L "$output" ]] || { print -u2 'Expected a real project artifacts directory'; exit 1; }
+  output="$output/$2"
+  mkdir "$output"  # Refuse an existing directory, file or symbolic link.
+  scratch="$output/build"
+fi
+app="$output/余量 AI Quota Monitor-v$version.app"
+zip="$output/AI-Quota-Monitor-v$version-macos-universal.zip"
 [[ ! -e "$app" && ! -e "$zip" ]] || { print -u2 'Refusing to overwrite an existing release artifact'; exit 1; }
 identity="$(zsh "$task_root/scripts/signing-identity.sh")"
 [[ -n "$identity" ]] || { print -u2 'A stable signing identity is required for release'; exit 1; }
@@ -28,8 +38,8 @@ if b'/Users/' in binary:
     raise SystemExit('Release binary contains a private build path')
 PY
 cp packaging/Info.plist "$app/Contents/Info.plist"
-zsh "$task_root/scripts/build-icons.sh"
-cp "$task_root/artifacts/icons/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+zsh "$task_root/scripts/build-icons.sh" "$output/icons"
+cp "$output/icons/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 cp Sources/RexQuota/Resources/*.png "$app/Contents/Resources/"
 zsh "$task_root/scripts/bundle-installer.sh" "$app"
 codesign --force --sign "$identity" "$app"
@@ -39,15 +49,15 @@ team="$(codesign -dv "$app" 2>&1 | /usr/bin/grep '^TeamIdentifier=' | /usr/bin/c
 lipo -info "$app/Contents/MacOS/RexQuota"
 
 # Both slices use synthetic-only startup; deny personal provider data and network.
-python3 - "$task_root" "$app" <<'PY'
+python3 - "$output" "$app" <<'PY'
 import pathlib, subprocess, sys, tempfile
-root, app = map(pathlib.Path, sys.argv[1:])
+output, app = map(pathlib.Path, sys.argv[1:])
 home = pathlib.Path.home()
 paths = [home / '.gemini', home / '.codex', home / '.claude', home / 'Library/Application Support/RexQuota']
 quoted = ' '.join('(subpath "' + str(p) + '")' for p in paths)
 profile = '(version 1)(allow default)(deny network*)(deny file-read* ' + quoted + ')(deny file-write* ' + quoted + ')(deny process-exec (literal "/usr/bin/security"))'
 for architecture in ('arm64', 'x86_64'):
-    state = pathlib.Path(tempfile.mkdtemp(prefix='release-ui-' + architecture + '-', dir=root / 'artifacts'))
+    state = pathlib.Path(tempfile.mkdtemp(prefix='release-ui-' + architecture + '-', dir=output))
     command = ['/usr/bin/sandbox-exec', '-p', profile, '/usr/bin/arch', '-' + architecture,
                str(app / 'Contents/MacOS/RexQuota'), '--offline-agy', '--verify-agy-ui-followup', '--state-directory', str(state)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=45)
@@ -59,8 +69,7 @@ for architecture in ('arm64', 'x86_64'):
 PY
 
 # Ship a clean `余量 AI Quota Monitor.app` inside the zip; the artifacts bundle keeps the version.
-stage="$task_root/.build-universal/package"
-rm -rf "$stage"; mkdir -p "$stage"
+stage="$(mktemp -d "$scratch/package.XXXXXX")"
 ditto "$app" "$stage/余量 AI Quota Monitor.app"
 # Preserve the already verified signature and binary bytes in the public package.
 codesign --verify --deep --strict "$stage/余量 AI Quota Monitor.app"

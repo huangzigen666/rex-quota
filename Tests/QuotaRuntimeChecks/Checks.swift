@@ -25,7 +25,7 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
 
 @main
 struct RuntimeChecks {
-    static func main() throws {
+    static func main() async throws {
         var original: DarwinBoolean = false
         guard SecKeychainGetUserInteractionAllowed(&original) == errSecSuccess else {
             throw CheckFailure(message: "cannot inspect keychain interaction policy")
@@ -90,7 +90,41 @@ struct RuntimeChecks {
             try Credentials.importDeepSeekKey(fromContents: "DEEPSEEK_API_KEY=\(fixtureKey)\n", save: { _ in false })
         } catch Credentials.ImportFailure.saveFailed { saveFailure = true }
         try expect(saveFailure, "keychain save failure surfaces")
-        print("PASS: synthetic DeepSeek key import parsing and save seam")
+        try await checkDeepSeekRotation(key: fixtureKey)
+        print("PASS: synthetic DeepSeek key import, scoped writes and in-flight rotation")
         print("PASS: silent legacy/modern reads, readable data, denial, restoration and 12 concurrent reads")
+    }
+
+    nonisolated static func checkDeepSeekRotation(key fixtureKey: String) async throws {
+        var stored: [String: Any] = [:]
+        func save(_ key: String) -> Bool {
+            Credentials.saveDeepSeek(key, update: { _, changes in
+                stored = (changes as NSDictionary) as? [String: Any] ?? [:]
+                return errSecSuccess
+            }, add: { _, _ in errSecParam })
+        }
+        func load() -> DeepSeekCredential? {
+            Credentials.deepSeekCredential(environment: [:], copyMatching: { query, output in
+                guard (query as NSDictionary)[kSecReturnAttributes as String] as? Bool == true else { return errSecParam }
+                output?.pointee = stored as CFDictionary
+                return errSecSuccess
+            })
+        }
+        try expect(save(fixtureKey), "synthetic Keychain update succeeds")
+        let initial = load()
+        try expect(initial?.scope != nil && stored[kSecValueData as String] as? Data == Data(fixtureKey.utf8), "read the opaque epoch together with the unchanged key representation")
+        let response = Data(#"{"balance_infos":[{"currency":"CNY","total_balance":"8"}]}"#.utf8)
+        let steady = await ProviderClient.readDeepSeek(credential: load, fetch: { _ in response })
+        try expect(steady.snapshot.balance == "8" && steady.credential == initial, "unchanged credential accepts the response")
+        let rotated = await ProviderClient.readDeepSeek(credential: load, fetch: { _ in
+            _ = save("sk-synthetic-rotated-12345")
+            return response
+        })
+        try expect(load()?.scope != initial?.scope && rotated.snapshot.balance == nil && rotated.credential == nil, "rotation during a request discards the old balance")
+        // An older binary updates the item value but leaves the newer attribute intact.
+        stored[kSecValueData as String] = Data("sk-synthetic-legacy-writer".utf8)
+        let changedByLegacyWriter = load()
+        try expect(changedByLegacyWriter != nil && changedByLegacyWriter?.scope == nil,
+                   "a marker for a different key must not authorize history restoration")
     }
 }

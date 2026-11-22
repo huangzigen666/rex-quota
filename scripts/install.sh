@@ -13,9 +13,10 @@ main() {
   local install_dir="${HOME}/Applications"
   local archive_override=""
   local sha256_override=""
-  local bundled_mode=0
+  local bundled_version=""
   local expected_sha256="$sha256"
   local expected_version="$version"
+  local version_override=""
   local wait_pid=""
   local work_dir="" stage_dir="" destination="" legacy_destination="" lock_dir="" backup_moved=0 legacy_moved=0 installed=0
 
@@ -54,22 +55,31 @@ main() {
       --sha256)
         [[ $# -ge 2 && -n "$2" ]] || fail "--sha256 后需要哈希值。"
         expected_sha256="$2"; sha256_override="$2"; shift 2 ;;
-      --bundled)
-        # Set by scripts/bundle-installer.sh in the copy inside the app bundle.
-        bundled_mode=1; shift ;;
       --expected-version)
         [[ $# -ge 2 && -n "$2" ]] || fail "--expected-version 后需要版本号。"
-        expected_version="$2"; shift 2 ;;
+        expected_version="$2"; version_override="$2"; shift 2 ;;
       --wait-pid)
         [[ $# -ge 2 && -n "$2" ]] || fail "--wait-pid 后需要进程号。"
         wait_pid="$2"; shift 2 ;;
-      --version) printf '%s\n' "$version"; return ;;
+      --version) printf '%s\n' "${bundled_version:-$version}"; return ;;
       --help|-h)
-        printf '余量 AI Quota Monitor 安装器\n用法：bash install.sh [--dir /绝对路径]\n默认：~/Applications/余量 AI Quota Monitor.app\n'
+        if [[ -n "$bundled_version" ]]; then
+          printf '余量包内更新助手由应用调用。手动安装请将 App 拖到应用程序目录。\n'
+        else
+          printf '余量 AI Quota Monitor 安装器\n用法：bash install.sh [--dir /绝对路径]\n默认：~/Applications/余量 AI Quota Monitor.app\n'
+        fi
         return ;;
       *) fail "未知选项：$1（使用 --help 查看用法）。" ;;
     esac
   done
+
+  if [[ -n "$bundled_version" && ( -z "$archive_override" || -z "$version_override" ) ]]; then
+    fail "包内更新助手需要 --archive、--sha256 和 --expected-version。手动安装请将 App 拖到应用程序目录。"
+  fi
+  if [[ -n "$archive_override" ]]; then
+    [[ "$sha256_override" =~ ^[[:xdigit:]]{64}$ ]] || fail "本地归档必须指定有效的 --sha256。"
+    [[ -n "$version_override" ]] || fail "本地归档必须指定 --expected-version。"
+  fi
 
   [[ "$(uname -s)" == Darwin ]] || fail "当前安装器仅支持 macOS 14 及以上。"
   local os_version
@@ -79,18 +89,18 @@ main() {
   [[ "$install_dir" == /* ]] || fail "--dir 必须使用绝对路径。"
   destination="${install_dir%/}/${app_name}.app"
   legacy_destination="${install_dir%/}/${legacy_name}.app"
-  [[ ! -L "$destination" ]] || fail "目标 App 是软链接，请选择实际安装目录。"
-  if [[ -e "$destination" ]]; then
-    [[ -d "$destination" ]] || fail "目标路径已被其他文件占用：$destination"
-    local previous_id
-    previous_id="$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist" 2>/dev/null)" || fail "目标目录不是有效的余量 AI Quota Monitor App。"
-    [[ "$previous_id" == "$bundle_id" ]] || fail "目标目录属于其他应用，不会覆盖。"
-  fi
-  if [[ -e "$legacy_destination" && ! -L "$legacy_destination" && -d "$legacy_destination" ]]; then
-    local legacy_id
-    legacy_id="$(plutil -extract CFBundleIdentifier raw "$legacy_destination/Contents/Info.plist" 2>/dev/null)" || legacy_id=""
-    [[ "$legacy_id" == "$bundle_id" ]] || legacy_destination=""
-  else
+  verify_destination() {
+    [[ ! -L "$destination" ]] || fail "目标 App 是软链接，请选择实际安装目录。"
+    if [[ -e "$destination" ]]; then
+      [[ -d "$destination" ]] || fail "目标路径已被其他文件占用：$destination"
+      local previous_id
+      previous_id="$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist" 2>/dev/null)" || fail "目标目录不是有效的余量 AI Quota Monitor App。"
+      [[ "$previous_id" == "$bundle_id" ]] || fail "目标目录属于其他应用，不会覆盖。"
+    fi
+  }
+  verify_destination
+  if [[ -L "$legacy_destination" || ! -d "$legacy_destination" ]] ||
+    [[ "$(plutil -extract CFBundleIdentifier raw "$legacy_destination/Contents/Info.plist" 2>/dev/null)" != "$bundle_id" ]]; then
     legacy_destination=""
   fi
 
@@ -98,16 +108,37 @@ main() {
   # replacing it in place would leave the process reading an unmounted binary.
   # A copy running from another directory is none of our business.
   ensure_not_running() {
-    local running pid executable
+    local running pid executable folder id target resolved
+    local targets=()
+    for target in "$destination" "$legacy_destination"; do
+      [[ -n "$target" && -d "$target" ]] || continue
+      resolved="$(cd -P -- "$target" && pwd -P)" || fail "无法确认安装目标路径。"
+      targets+=("$resolved")
+    done
+    [[ ${#targets[@]} -gt 0 ]] || return 0
     running="$(pgrep -x RexQuota 2>/dev/null)" || {
       [[ "$?" == 1 ]] || fail "无法确认余量是否在运行，请检查进程访问权限。"
       return 0
     }
     for pid in $running; do
-      executable="$(ps -o comm= -p "$pid" 2>/dev/null)" || continue
-      case "$executable" in
-        "${destination%/}"/*) fail "余量正在从 ${destination} 运行，请先退出后重新执行安装命令。" ;;
-      esac
+      executable="$(ps -ww -o comm= -p "$pid" 2>/dev/null)" || {
+        if kill -0 "$pid" 2>/dev/null; then fail "无法确认运行中的余量路径。"; fi
+        continue
+      }
+      [[ "$executable" == /* ]] || fail "无法确认运行中的余量路径。"
+      # Walk to the bundle root after resolving directory aliases. Missing executable
+      # directories can be reported for an unrelated process that has just exited.
+      folder="${executable%/*}"
+      if [[ "$folder" == */Contents/MacOS ]]; then folder="${folder%/Contents/MacOS}"; fi
+      if ! resolved="$(cd -P -- "$folder" 2>/dev/null && pwd -P)"; then
+        if kill -0 "$pid" 2>/dev/null; then fail "无法确认运行中的余量路径。"; fi
+        continue
+      fi
+      for target in "${targets[@]}"; do
+        case "$resolved" in
+          "$target"|"$target"/*) fail "余量正在从 ${target} 运行，请先退出后重新执行安装命令。" ;;
+        esac
+      done
     done
   }
   if [[ -n "$wait_pid" ]]; then
@@ -129,21 +160,15 @@ main() {
   local archive
   if [[ -n "$archive_override" ]]; then
     [[ -f "$archive_override" && ! -L "$archive_override" ]] || fail "本地更新包不存在或不是普通文件：$archive_override"
-    archive="$archive_override"
+    archive="$work_dir/release.zip"
+    /bin/cp "$archive_override" "$archive"
   else
     archive="$work_dir/release.zip"
     printf '正在下载余量 v%s…\n' "$version"
     curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
       --connect-timeout 15 --max-time 120 --retry 2 --output "$archive" "$url"
   fi
-  if [[ "$bundled_mode" == 1 && -z "$sha256_override" ]]; then
-    # The copy inside the app bundle cannot pin a hash of the ZIP that contains it.
-    # Only that self-declared copy skips the hash, and only when the caller gave no
-    # --sha256: an explicit value is always honoured, so a bad one fails.
-    printf '包内安装器：跳过 SHA-256，改用标识、版本与签名校验。\n'
-  else
-    printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "包 SHA-256 不匹配，未修改已有安装。"
-  fi
+  printf '%s  %s\n' "$expected_sha256" "$archive" | shasum -a 256 -c - >/dev/null || fail "包 SHA-256 不匹配，未修改已有安装。"
   ditto -x -k "$archive" "$work_dir/unpacked"
   local candidate="$work_dir/unpacked/${app_name}.app"
   [[ -d "$candidate" && ! -L "$candidate" ]] || fail "发布包缺少${app_name}.app。"
@@ -151,6 +176,9 @@ main() {
   [[ "$(plutil -extract CFBundleShortVersionString raw "$candidate/Contents/Info.plist")" == "$expected_version" ]] || fail "应用版本不匹配。"
   [[ -x "$candidate/Contents/MacOS/RexQuota" ]] || fail "应用可执行文件缺失。"
   codesign --verify --deep --strict "$candidate" || fail "应用签名校验未通过，未修改已有安装。"
+  local signature
+  signature="$(codesign -dv "$candidate" 2>&1)" || fail "无法读取应用签名团队。"
+  /usr/bin/grep -qx 'TeamIdentifier=MS5XU6JBSM' <<< "$signature" || fail "应用签名团队不匹配，未修改已有安装。"
 
   mkdir -p "$install_dir"
   [[ -w "$install_dir" ]] || fail "安装目录不可写：$install_dir（默认用户目录无需 sudo）。"
@@ -159,10 +187,16 @@ main() {
   else
     fail "另一个安装过程正在使用此目录；若之前的安装被强制终止，请先检查 .rexquota-install.lock。"
   fi
-  ensure_not_running
   stage_dir="$(mktemp -d "${install_dir%/}/.rexquota-install.XXXXXX")"
   ditto "$candidate" "$stage_dir/${app_name}.app"
   codesign --verify --deep --strict "$stage_dir/${app_name}.app" || fail "暂存应用签名校验未通过。"
+  verify_destination
+  if [[ -n "$legacy_destination" ]]; then
+    [[ ! -L "$legacy_destination" && -d "$legacy_destination" &&
+       "$(plutil -extract CFBundleIdentifier raw "$legacy_destination/Contents/Info.plist" 2>/dev/null)" == "$bundle_id" ]] ||
+      fail "旧版 App 已发生变化，未修改已有安装。"
+  fi
+  ensure_not_running
   # Move within the destination filesystem; restore the old app if replacement fails.
   if [[ -e "$destination" ]]; then
     backup_moved=1

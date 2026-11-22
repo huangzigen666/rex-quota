@@ -256,10 +256,11 @@ struct QuotaTests {
         ledger.updateAntigravityModel(nil)
         ledger.accept(value, at: now)
         try expect(ledger.providers[0].agyModel == nil, "late response cannot revive nil selection")
-        let empty = try QuotaParsing.agyCommand(Data(#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[]}}}"#.utf8), at: now)
-        ledger.accept(empty, at: now)
-        try expect(ledger.providers[0].windows.isEmpty && ledger.failures["agy"] == 0 && ledger.due["agy"] == 1060, "legal empty replaces rows without failure backoff")
-        ledger.accept(value, at: now)
+        let next = now.addingTimeInterval(1)
+        let empty = try QuotaParsing.agyCommand(Data(#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[]}}}"#.utf8), at: next)
+        ledger.accept(empty, at: next)
+        try expect(ledger.providers[0].windows.isEmpty && ledger.failures["agy"] == 0 && ledger.due["agy"] == 1061, "legal empty replaces rows without failure backoff")
+        try expect(!ledger.accept(value, at: next), "older observation cannot repopulate a legal empty result")
         ledger.accept(value, at: Date(timeIntervalSince1970: 1121))
         try expect(ledger.providers[0].windows.isEmpty && ledger.providers[0].status == "ERROR", "stale relay cannot repopulate current AGY values")
         ledger.accept(QuotaParsing.unavailable("agy", status: "ERROR", note: "offline"), at: now)
@@ -438,24 +439,112 @@ struct QuotaTests {
             QuotaWindow(id: "agy:0:0", label: "Gemini Models · 本周", remainingPercent: 64, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400, bucketID: "gemini-weekly", groupName: "Gemini Models"),
             exhaustedThirdParty
         ])
-        ledger.accept(obs1, at: now)
+        var firstObservation = obs1
+        firstObservation.updateAntigravityModel("Claude Sonnet 5.5 (High)")
+        ledger.accept(firstObservation, at: now)
         try expect(ledger.providers.first { $0.id == "agy" }?.headlineRemaining(at: now) == 0, "before any other group drops, configured 0% group stays 0%")
         let later = now.addingTimeInterval(30)
-        let obs2 = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "fixture", observedAt: later.timeIntervalSince1970 - 2, windows: [
-            QuotaWindow(id: "agy:0:0", label: "Gemini Models · 本周", remainingPercent: 61, windowMinutes: 10080, resetsAt: later.timeIntervalSince1970 + 86_400, bucketID: "gemini-weekly", groupName: "Gemini Models"),
+        var obs2 = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "fixture", observedAt: later.timeIntervalSince1970 - 2, windows: [
+            QuotaWindow(id: "agy:0:0", label: "Gemini Models · 本周", remainingPercent: 61, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86_400, bucketID: "gemini-weekly", groupName: "Gemini Models"),
             exhaustedThirdParty
         ])
+        obs2.updateAntigravityModel("Claude Sonnet 5.5 (High)")
         ledger.accept(obs2, at: later)
-        try expect(ledger.providers.first { $0.id == "agy" }?.headlineRemaining(at: later) == 61, "dropping non-matched group overrides stuck 0% headline")
+        let selected = ledger.providers.first { $0.id == "agy" }?.agyDisplayHeadline(at: later)
+        try expect(selected?.value == 61 && selected?.basis == .observedChange && selected?.matchedGroup == "Gemini Models", "a comparable drop selects the observed group with its provenance")
         let muchLater = later.addingTimeInterval(30)
-        ledger.accept(obs2, at: muchLater)
-        try expect(ledger.providers.first { $0.id == "agy" }?.headlineRemaining(at: muchLater) == 61, "inferred active group stays sticky while configured group remains 0%")
+        try expect(!ledger.accept(obs2, at: muchLater), "same-timestamp replay is not a new observation")
+        let evidenceExpired = later.addingTimeInterval(119)
+        try expect(ledger.providers.first { $0.id == "agy" }?.agyDisplayHeadline(at: evidenceExpired)?.basis == .configured, "replay cannot renew inference past the original evidence deadline")
         ledger.updateAntigravityModel("Gemini 4 Argon (High)")
         try expect(ledger.providers.first { $0.id == "agy" }?.inferredAgyGroup == nil, "explicit model change clears inferred group")
+    }
+    func testAgyRejectsCrossResetInference() throws {
+        func observation(time: Double, other: Double, reset: Double) -> ProviderSnapshot {
+            var snapshot = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "fixture", observedAt: time, windows: [
+                QuotaWindow(id: "agy:0:0", label: "Claude and GPT models", remainingPercent: 0, windowMinutes: 10080, resetsAt: 9000, bucketID: "third", groupName: "Claude and GPT models"),
+                QuotaWindow(id: "agy:1:0", label: "Gemini Models", remainingPercent: other, windowMinutes: 10080, resetsAt: reset, bucketID: "gemini", groupName: "Gemini Models")
+            ])
+            snapshot.updateAntigravityModel("Claude Sonnet")
+            return snapshot
+        }
+        var ledger = RefreshLedger()
+        ledger.updateAntigravityModel("Claude Sonnet")
+        ledger.accept(observation(time: 1000, other: 64, reset: 9000), at: now)
+        ledger.accept(observation(time: 1030, other: 61, reset: 9100), at: now.addingTimeInterval(30))
+        try expect(ledger.providers.first { $0.id == "agy" }?.headlineRemaining(at: now.addingTimeInterval(30)) == 0, "AGY: changed reset cannot select a different group")
+        let later = now.addingTimeInterval(30)
+        var staleContext = RefreshLedger()
+        staleContext.updateAntigravityModel("Claude Sonnet")
+        var previous = observation(time: 1000, other: 64, reset: 9000)
+        previous.updateAntigravityModel("Gemini 4 Argon")
+        var current = observation(time: 1030, other: 61, reset: 9000)
+        current.updateAntigravityModel("Claude Sonnet")
+        staleContext.accept(previous, at: now)
+        staleContext.accept(current, at: later)
+        try expect(staleContext.providers.first { $0.id == "agy" }?.headlineRemaining(at: later) == 0, "AGY: response from previous model cannot seed inference for the current model")
+
+        var competing = RefreshLedger()
+        competing.updateAntigravityModel("Claude Sonnet")
+        previous.updateAntigravityModel("Claude Sonnet")
+        let argon = QuotaWindow(id: "agy:2:0", label: "Argon", remainingPercent: 1, windowMinutes: 10080, resetsAt: 9000,
+                                bucketID: "argon-week", groupName: "Gemini 4 Argon")
+        previous.windows.append(argon)
+        var exhausted = argon
+        exhausted.remainingPercent = 0
+        current.windows.append(exhausted)
+        competing.accept(previous, at: now)
+        competing.accept(current, at: later)
+        try expect(competing.providers.first { $0.id == "agy" }?.headlineRemaining(at: later) == 0, "AGY: a second dropping group still counts when it reaches zero")
+    }
+    func testDeepSeekTopUpIsNotFlat() throws {
+        let samples = [BalanceReading(at: 1000, amount: 10), BalanceReading(at: 87400, amount: 20)]
+        try expect(BalanceHistory.spend(samples, at: Date(timeIntervalSince1970: 87400)) == nil,
+                   "DeepSeek: a top-up alone is not an unchanged balance")
+    }
+    func testDeepSeekSeriesIsolation() throws {
+        let scope = UUID()
+        let tomorrow = now.addingTimeInterval(86400)
+        func balance(_ amount: String, at time: Date, currency: String = "CNY") throws -> ProviderSnapshot {
+            try QuotaParsing.deepseek(Data("{\"balance_infos\":[{\"currency\":\"\(currency)\",\"total_balance\":\"\(amount)\"}]}".utf8), at: time)
+        }
+        let first = try balance("10", at: now)
+        let later = try balance("8", at: tomorrow)
+        guard let series = DeepSeekBalanceSeries.recording(first, accepted: true, scope: scope, previous: nil, at: now) else {
+            throw CheckFailure(message: "first fresh observation must start a series")
+        }
+        try expect(series.spend(at: now) == nil, "one authentic sample is not a trend")
+        let restored = try JSONDecoder().decode(DeepSeekBalanceSeries.self, from: JSONEncoder().encode(series))
+        let updated = DeepSeekBalanceSeries.recording(later, accepted: true, scope: scope, previous: restored, at: tomorrow.addingTimeInterval(60))
+        try expect(updated?.spend(at: tomorrow)?.amountPerDay == 2, "matched history uses observation time, not save time")
+        try expect(DeepSeekBalanceSeries.recording(later, accepted: false, scope: scope, previous: restored, at: tomorrow) == nil, "ledger rejection never records")
+        try expect(DeepSeekBalanceSeries.recording(later, accepted: true, scope: scope, previous: updated, at: tomorrow) == nil, "repeated response never records")
+        try expect(DeepSeekBalanceSeries.recording(first, accepted: true, scope: scope, previous: restored, at: tomorrow) == nil, "stale response never records")
+        var retained = later
+        retained.refreshIssue = "offline"
+        try expect(DeepSeekBalanceSeries.recording(retained, accepted: true, scope: scope, previous: restored, at: tomorrow) == nil, "retained LIVE snapshot after error never records")
+        retained = later; retained.id = "codex"
+        try expect(DeepSeekBalanceSeries.recording(retained, accepted: true, scope: scope, previous: restored, at: tomorrow) == nil, "unrelated completions never record")
+        let changed = DeepSeekBalanceSeries.recording(later, accepted: true, scope: UUID(), previous: restored, at: tomorrow)
+        let usd = try balance("8", at: tomorrow, currency: "USD")
+        let changedCurrency = DeepSeekBalanceSeries.recording(usd, accepted: true, scope: scope, previous: restored, at: tomorrow)
+        try expect(changed != nil && changedCurrency != nil && changed?.spend(at: tomorrow) == nil && changedCurrency?.spend(at: tomorrow) == nil, "credential and currency changes start a new series")
+        let legacy = try JSONEncoder().encode([BalanceReading(at: 1000, amount: 10)])
+        try expect((try? JSONDecoder().decode(DeepSeekBalanceSeries.self, from: legacy)) == nil, "legacy unscoped history cannot be restored")
     }
     static func main() async throws {
         let checks = QuotaTests()
         let arguments = CommandLine.arguments
+        if arguments.contains("--agy-regression") {
+            do { try checks.testAgyRejectsCrossResetInference() }
+            catch let error as CheckFailure { print("FAIL: \(error.message)"); exit(1) }
+            return
+        }
+        if arguments.contains("--deepseek-regression") {
+            do { try checks.testDeepSeekTopUpIsNotFlat() }
+            catch let error as CheckFailure { print("FAIL: \(error.message)"); exit(1) }
+            return
+        }
         if let index = arguments.firstIndex(of: "--agy-parity"), arguments.indices.contains(index + 1) {
             let data = try Data(contentsOf: URL(fileURLWithPath: arguments[index + 1]))
             do {
@@ -490,11 +579,14 @@ struct QuotaTests {
         try checks.testProviderLinks()
         try checks.testAgyHeadlineUsesTightestPeriod()
         try checks.testDeepSeekRefreshInvalidation()
+        try checks.testDeepSeekSeriesIsolation()
+        try checks.testDeepSeekTopUpIsNotFlat()
+        try checks.testAgyRejectsCrossResetInference()
         try checks.testResetDescriptionBeyondADayCarriesDate()
         try checks.testUpdateManifest()
         try checks.testRefreshLedger()
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("19 Swift check groups passed (domain, parsers, AGY overview/lifecycle, AGY headline, provider links, DeepSeek key flow, DeepSeek balance spend/copy, reset format, updates, ledger, warnings, child transport).")
+        print("22 Swift check groups passed (domain, parsers, AGY overview/lifecycle and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
     }
 }
