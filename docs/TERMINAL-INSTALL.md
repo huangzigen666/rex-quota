@@ -25,8 +25,8 @@ bash scripts/install.sh
 
 ## 行为
 
-- 当前版本固定为 v0.5.6 / build 20，使用正式域名下载通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
-- v0.5.7 本地候选的 `Resources/install.sh` 按 App 版本生成，仅供应用内更新调用。它要求 `--archive`、`--sha256` 和 `--expected-version`，并验证签名团队；缺少参数时不会下载或安装。手动使用 ZIP 时，将 App 拖到应用程序目录。公网安装器及 v0.5.6 包内助手未随候选改动。见 [v0.5.7 本地验收](STAGE-21-LOCAL-CANDIDATE.md)。
+- 当前公网安装器固定下载 v0.5.7 / build 21 的正式通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
+- v0.5.7 的 `Resources/install.sh` 按 App 版本生成，仅供应用内更新调用。它要求 `--archive`、`--sha256` 和 `--expected-version`，并验证签名团队；缺少参数时不会下载或安装。手动使用 ZIP 时，将 App 拖到应用程序目录。从 v0.5.6 升级时仍由旧版包内助手执行退出安装，请先退出其他正在运行的余量副本。见 [v0.5.7 候选验收与生产实测](STAGE-21-LOCAL-CANDIDATE.md)。
 - 默认不需要管理员权限、不自动打开应用、不改登录项；应用仍未做 Apple 公证，不自动移除 quarantine 或修改系统安全设置。
 - 拒绝覆盖软链接或其他应用；同目录安装使用锁避免并发替换。只有当余量从待替换的安装目录运行时才会拒绝安装——从其他目录运行的副本不影响本目录的安装。
 - 同一安装目录下的旧名「余量.app」会在安装成功后迁移到「余量 AI Quota Monitor.app」；安装失败时恢复旧名。
@@ -43,7 +43,15 @@ node --test Tests/installer.test.mjs
 
 安装器真源为 `rex-quota/scripts/install.sh`，发布时逐字节复制到网站的 `public/install-rexquota.sh`。以后发新版本必须同步安装器中的版本与 SHA-256，并核对下载页、实际发布包和脚本 pin 一致。未发布前不将上述公网命令标为已可用。
 
-### 本轮结果（2026-10-21）
+### v0.5.7 / build 21 正式渠道（2026-11-22）
+
+网站生产提交 `fb6501f`。三个渠道均指向 v0.5.7 / build 21 的通用包 `AI-Quota-Monitor-v0.5.7-macos-universal.zip`（rc3，3,139,920 字节，SHA-256 `3864bfaa325097edc1871c2451271d5d06f8750680dfe996da569492034ad87f`）：
+
+- **官网下载**：[工具页](https://www.huanghao.ink/tools/) 提供 ZIP 下载和正式终端安装入口。
+- **终端安装**：[公网脚本](https://www.huanghao.ink/install-rexquota.sh) 的 SHA-256 为 `763b637f310df481f878f0f7b6511a522c4265a7a32eb92deb4ea5bd4b70ea77`，与本地同步后的 `scripts/install.sh` 逐字节一致。本轮只读取并比对脚本，未执行公网终端安装。
+- **应用内升级**：2026-11-22T18:20:17Z，在隔离 Tart 虚拟机（macOS Sonoma 14.8.7 / arm64，Gatekeeper 与 SIP 开启，无宿主目录挂载）中，原签名 v0.5.6 / build 20 通过 `--verify-update-flow` 使用默认 `www.huanghao.ink` HTTPS 清单，调用旧助手退出安装。磁盘上的 v0.5.7 / build 21 与独立下载的 rc3 解包树逐文件一致；arm64/x86_64 严格验签均通过（团队 `MS5XU6JBSM`），测试偏好值不变，无残留进程。新版未启动；未测试定时调度、真实账户、Intel 真机或 Apple 公证。见[阶段验收及首次本地失败记录](STAGE-21-LOCAL-CANDIDATE.md)。
+
+### 历史测试结果（2026-10-21）
 
 `REXQUOTA_TEST_NETWORK=1 node --test Tests/installer.test.mjs`：12/12 通过，含真实 HTTPS 下载及隔离安装；签名检查在可访问系统信任链的正常权限环境执行。失败注入覆盖网络、哈希、签名与最终替换；真实 App 和缓存未被测试修改。安装成功分支曾暴露 EXIT trap 在 main 返回后读取已失效局部变量的问题，已用 main 内显式成功退出修复，并由首次安装和升级测试验证。
 

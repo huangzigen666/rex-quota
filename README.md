@@ -2,7 +2,11 @@
 
 AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for ChatGPT (Codex), Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
 
-**v0.5.7 / build 21（本地候选，官网仍为 v0.5.6）。** AGY 优先展示与配置模型唯一匹配的分组。该组为 `0%` 时，只有两次可比的新鲜观察显示唯一备选分组在同一重置周期内下降，才暂时切换主值；实际会话模型与权限仍未确认。DeepSeek 恢复本机密钥录入，消耗速度只用同一凭据、同一币种的成功余额读数，跳过充值区间。ZIP 内安装助手需要显式提供本地归档、哈希和目标版本，不会自行下载旧版。见 [v0.5.7 本地验收](docs/STAGE-21-LOCAL-CANDIDATE.md)。
+**v0.5.7 / build 21（2026-11-22 正式发布）。** AGY 优先展示与配置模型唯一匹配的分组。该组为 `0%` 时，只有两次可比的新鲜观察显示唯一备选分组在同一重置周期内下降，才暂时切换主值；实际会话模型与权限仍未确认。DeepSeek 恢复本机密钥录入，消耗速度只用同一凭据、同一币种的成功余额读数，跳过充值区间。ZIP 内安装助手需要显式提供本地归档、哈希和目标版本，不会自行下载旧版。见 [v0.5.7 候选验收与生产实测](docs/STAGE-21-LOCAL-CANDIDATE.md)。
+
+- **官网下载**：[工具页](https://www.huanghao.ink/tools/) 提供 v0.5.7 / build 21 的 macOS 通用 ZIP（rc3）。
+- **终端安装**：[正式安装器](https://www.huanghao.ink/install-rexquota.sh) 固定下载同一 ZIP；本地源码脚本与该正式脚本逐字节一致。本轮未执行终端安装。
+- **应用内升级**：[正式 HTTPS 清单](https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json) 指向同一 ZIP。2026-11-22T18:20:17Z 在隔离的 macOS Sonoma 14.8.7 / arm64 中实测，原签名 v0.5.6 / build 20 通过 `--verify-update-flow` 使用默认清单并由旧助手退出安装，磁盘变为 v0.5.7 / build 21。新版未启动；未测试定时调度、真实账户、Intel 真机或 Apple 公证。从 v0.5.6 升级前请先退出其他运行中的余量副本。
 
 **v0.5.6 / build 20：DeepSeek 消耗速度。** 详情新增一行消耗速度：用本机记录的真实余额读数之间的差额计算日均消耗，余额未动显示「未变动」，样本不足显示「观察中」。余额接口只返回金额、不返回 token，因此不把余额换算成 token 数——任何换算都必须假设模型价格、输入输出比例与无缓存命中，误差会让一个看起来很精确的数字失真。读数记录在独立的 `balance-history.json`，充值导致的余额上升不计为负消耗。同时修复安装包内嵌脚本：此前包内 `Resources/install.sh` 固化了旧版本 pin，运行后会装回上一版；现在改为本地包模式，执行后装的就是本版本。详见 [DeepSeek 消耗速度](docs/STAGE-20-DEEPSEEK-SPEND-RATE.md)。
 
@@ -10,7 +14,7 @@ AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and ba
 
 v0.5.4 的 AGY 安全概览仍成立：当前 `/usage`／relay 的额度记录没有经核实的精确模型绑定、权限或跨组共池身份，因此 AGY 主值显示 `—`，详情保留分组、原周期、百分比、停用和局部问题；不按模型关键词猜组，不把额度当权限，不发未经证实的 AGY 主动告警。配置模型不代表活跃会话模型。AGY 不从跨启动缓存恢复，失败不回填旧值；超过 120 秒的 relay 明确报错且不自动切换来源。其他 provider 缓存和告警规则不变。历史事故未还原，本次修复不等于真实账户权限或共享关系已验证。变更与限定验收见 [AGY 安全概览](docs/STAGE-18-AGY-SAFE-OVERVIEW.md)。
 
-以下版本记录为历史行为，不代表当前候选仍保留 AGY 猜组规则。
+以下版本记录为历史行为，不代表当前版本仍保留 AGY 猜组规则。
 
 v0.5.3 更新 ChatGPT 为官方正版旋涡标志（支持桌面彩色品牌标与菜单栏自适应单色模板图），并支持 Antigravity（AGY）按当前使用模型自动选择额度分组（Gemini / Claude & GPT / Argon）与模型切换时的秒级即时联动切换。详见[ChatGPT 图标更新与 Antigravity 模型额度联动](docs/STAGE-17-CHATGPT-ICON-AND-AGY-MODEL-QUOTA.md)。
 
