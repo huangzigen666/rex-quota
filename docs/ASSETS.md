@@ -1,13 +1,17 @@
 # 标识来源
 
-## 余量应用图标（v0.4.7）
+## 余量应用图标 · A「余量环」
 
-Rex 于 2026-10-21 明确通过 04B2 暖橙圆表盘设计，并授权制作图标集和发布。该设计使用内置 image_gen 生成并逐轮修订；原始获批图留存在 `packaging/icon-reference-04B2.png`。使用同工具提取透明背景，再由系统 `sips` 缩放为 `packaging/AppIcon.png`（1024×1024 RGBA）；没有以品牌素材冒充原创来源，也不声称抠图逐像素不变。
+`packaging/AppIcon.png` 是 Rex 批准的 A「余量环」缎金细化稿（1024×1024 透明 PNG）。图标使用 Swift / Core Graphics 绘制：暖金 Q、浅槽余量弧和细颗粒石墨底。Rex 从三稿中选定 A，要求微提亮底色，随后批准材质细化稿。选稿时在深浅背景上检查了 16 px 与 32 px 预览。母图 SHA-256：`7293cf19a666608f9e7502f1f8b269e8f330d310291eb311b2c963034353911d`。
 
-`scripts/build-icons.sh` 生成 16、32、128、256、512 pt 各 1× / 2×，共十个 PNG（最大 1024 px），并经 `iconutil` 打包为 `artifacts/icons/AppIcon.icns`。两个构建脚本均在签名前复制该资源；`CFBundleIconFile = AppIcon.icns`。这是应用级图标，不替代各服务的菜单栏标识。
+`scripts/build-icons.sh` 生成 16、32、128、256、512 pt 各 1× / 2×，共十个 PNG（最大 1024 px），并经 `iconutil` 打包为 `artifacts/icons/AppIcon.icns`（默认位置）。两个构建脚本均在签名前复制该资源；`CFBundleIconFile = AppIcon.icns`。这是应用级图标，不替代各服务的菜单栏标识。
 
-获批原图 SHA-256：`49659b253b463152aae14a8f6798a9a749e3747ecf93857c363f9df1a1d6a5f8`。
-发布母图 SHA-256：`e3ddd08cf14899a2e3775a39d26dd530ce8fe1bf8c855717c06535eb83e25fc8`。
+### 历史：v0.4.7 暖橙圆表盘
+
+Rex 于 2026-10-21 明确通过 04B2 暖橙圆表盘设计，并授权制作图标集和发布。该设计使用内置 image_gen 生成并逐轮修订，再提取透明背景，用 `sips` 缩放为当时的发布母图；不声称抠图逐像素不变。
+
+获批原图仍保存在 `packaging/icon-reference-04B2.png`，SHA-256：`49659b253b463152aae14a8f6798a9a749e3747ecf93857c363f9df1a1d6a5f8`。
+历史发布母图 SHA-256：`e3ddd08cf14899a2e3775a39d26dd530ce8fe1bf8c855717c06535eb83e25fc8`。
 
 ## Antigravity
 
