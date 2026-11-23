@@ -49,7 +49,7 @@ func railStatus(_ provider: ProviderSnapshot, now: Date) -> String {
     case "DEMO": return "演示数据"
     case "LIVE": return "已同步"
     case "SNAPSHOT": return "来源快照"
-    case "STALE": return provider.refreshIssue == nil ? "数据已过期" : "上次有效值 · 刷新失败"
+    case "STALE": return provider.refreshIssue == nil ? "数据已过期" : "上次有效值 · 等待重试"
     case "RESET_PENDING": return "重置待确认"
     case "NEEDS_AUTH": return "待接入登录"
     case "BLOCKED_INPUT": return "缺少输入"
@@ -418,7 +418,8 @@ struct QuotaRail: View {
     var previewSolid = false
     @State private var showOptions = false
     private var palette: Palette { Palette(dark: dark) }
-    private var hasStaleProvider: Bool { snapshot.providers.contains { $0.freshness(at: now) == "STALE" } }
+    // Only a failed read raises the aggregate state; a bucket that is merely due for its next read keeps its value.
+    private var hasRefreshIssue: Bool { snapshot.providers.contains { $0.refreshIssue != nil } }
     var body: some View {
         VStack(spacing: 9) {
             HStack(spacing: 4) {
@@ -447,11 +448,11 @@ struct QuotaRail: View {
                     }
                     .onChange(of: showOptions) { _, open in PanelController.shared.holdOpen(open) }
             }.foregroundStyle(palette.secondary).frame(height: 24)
-            Text(demo ? "演示" : hasStaleProvider ? "有旧值 · 刷新失败" : busy ? "同步中" : "自动")
+            Text(demo ? "演示" : busy ? "同步中" : "自动")
                 .font(.system(size: 7.5, weight: .medium))
-                .foregroundStyle(demo ? palette.secondary.opacity(0.85) : hasStaleProvider ? palette.low : palette.secondary.opacity(0.85))
+                .foregroundStyle(palette.secondary.opacity(0.85))
                 .frame(height: 9)
-                .help(demo ? "演示模式不读取账户" : hasStaleProvider ? "至少一个来源最近一次读取失败；竖条保留上次有效值并以琥珀色标出" : "后台自动更新：额度约每 60 秒，余额约每 120 秒；错误时退避重试")
+                .help(demo ? "演示模式不读取账户" : hasRefreshIssue ? "后台自动更新：额度约每 60 秒，余额约每 120 秒；某来源读取失败时保留上次有效值，并会在一个同步周期内自动重试" : "后台自动更新：额度约每 60 秒，余额约每 120 秒")
         }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 88).foregroundStyle(palette.ink)
             .background {
                 if previewSolid {

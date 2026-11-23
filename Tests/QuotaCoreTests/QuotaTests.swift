@@ -30,9 +30,15 @@ struct QuotaTests {
         let weeklyOnly = ProviderSnapshot(id: "codex", name: "Codex", status: "LIVE", source: "test", windows: [week])
         try expect(weeklyOnly.primary?.label == "本周", "weekly-only remains weekly")
     }
-    func testSnapshotBecomesStaleEvenWithoutUIRefresh() throws {
+    func testFreshnessNeedsAFailedReadOrAFutureTime() throws {
         let p = ProviderSnapshot(id: "agy", name: "agy", status: "SNAPSHOT", source: "test", observedAt: 800)
-        try expect(p.freshness(at: now) == "STALE", "source time determines freshness")
+        try expect(p.freshness(at: now) == "SNAPSHOT", "an age-only gap is the scheduler's next read, not a failure")
+        try expect(p.freshness(at: Date(timeIntervalSince1970: 2000)) == "SNAPSHOT", "age alone never marks a value stale")
+        var future = p; future.observedAt = 1010
+        try expect(future.freshness(at: now) == "STALE", "source time ahead of the clock stays suspect")
+        var issue = p; issue.refreshIssue = "offline"
+        try expect(issue.freshness(at: now) == "STALE", "a failed read marks the retained value")
+        try expect(issue.freshness(at: Date(timeIntervalSince1970: 2000)) == "STALE", "a failed read stays marked until a success")
     }
     func testCurrencyCannotBeConfusedWithAllowance() throws {
         let json = #"{"generatedAt":1000,"providers":[{"id":"deepseek","name":"DeepSeek","status":"LIVE","source":"balance","note":"","windows":[],"balance":"26.80","currency":"CNY"}]}"#
@@ -79,7 +85,7 @@ struct QuotaTests {
         try expect(ledger.due["codex"] == 1031, "schedule server-confirmed reset check")
         ledger.accept(QuotaParsing.unavailable("codex", status: "ERROR", note: "offline"), at: Date(timeIntervalSince1970: 1010))
         let retained = ledger.providers.first { $0.id == "codex" }!
-        try expect(retained.observedAt == 1000 && retained.primary?.remainingPercent == 25 && retained.freshness(at: Date(timeIntervalSince1970: 1010)) == "STALE", "failure preserves source time and visibly stale data")
+        try expect(retained.observedAt == 1000 && retained.primary?.remainingPercent == 25 && retained.freshness(at: Date(timeIntervalSince1970: 1010)) == "STALE" && retained.refreshIssue == "offline", "failure preserves source time and marks the retained value")
         try expect(ledger.due["codex"] == 1070, "first failure bounded retry")
         ledger.accept(QuotaParsing.unavailable("codex", status: "ERROR", note: "offline"), at: Date(timeIntervalSince1970: 1070))
         try expect(ledger.due["codex"] == 1190, "retry backs off")
@@ -568,7 +574,7 @@ struct QuotaTests {
         try checks.testExpiredWindowNeverInventsFullAllowance()
         try checks.testMissingOrInvalidValueIsNotZeroOrOneHundred()
         try checks.testFiveHourChosenByDurationNotPosition()
-        try checks.testSnapshotBecomesStaleEvenWithoutUIRefresh()
+        try checks.testFreshnessNeedsAFailedReadOrAFutureTime()
         try checks.testCurrencyCannotBeConfusedWithAllowance()
         try checks.testBalanceSpendSkipsTopUpsAndShortIntervals()
         try checks.testBalanceSpendCopy()
@@ -587,6 +593,6 @@ struct QuotaTests {
         try checks.testRefreshLedger()
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("22 Swift check groups passed (domain, parsers, AGY overview/lifecycle and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
+        print("23 Swift check groups passed (domain, parsers, AGY overview/lifecycle and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
     }
 }

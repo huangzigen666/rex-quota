@@ -251,7 +251,9 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         if let window = primary, let reset = window.resetsAt, reset <= now.timeIntervalSince1970 { return "RESET_PENDING" }
         if refreshIssue != nil { return "STALE" }
         if observedAt > now.timeIntervalSince1970 + 5 { return "STALE" }
-        if now.timeIntervalSince1970 - observedAt > 120 { return "STALE" }
+        // Age alone is not a failure: the scheduler re-reads every 60-120 seconds, and a
+        // failed read sets refreshIssue above. Demoting a value that is merely due for its
+        // next read made the rail flash a stale state between ordinary refreshes.
         return status
     }
     public mutating func updateAntigravityModel(_ modelName: String?) {
