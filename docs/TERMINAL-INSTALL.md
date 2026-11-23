@@ -25,8 +25,8 @@ bash scripts/install.sh
 
 ## 行为
 
-- 当前公网安装器固定下载 v0.5.7 / build 21 的正式通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
-- v0.5.7 的 `Resources/install.sh` 按 App 版本生成，仅供应用内更新调用。它要求 `--archive`、`--sha256` 和 `--expected-version`，并验证签名团队；缺少参数时不会下载或安装。手动使用 ZIP 时，将 App 拖到应用程序目录。从 v0.5.6 升级时仍由旧版包内助手执行退出安装，请先退出其他正在运行的余量副本。见 [v0.5.7 候选验收与生产实测](STAGE-21-LOCAL-CANDIDATE.md)。
+- 当前公网安装器固定下载 v0.5.8 / build 22 的正式通用包；执行 SHA-256、应用标识、版本与严格签名校验后再写入安装目录。
+- v0.5.8 的 `Resources/install.sh` 是构建时的脚本快照，仅供应用内更新调用。它要求 `--archive`、`--sha256` 和 `--expected-version`，并验证签名团队；缺少参数时不会下载或安装，默认下载 pin 在此模式下不生效。手动使用 ZIP 时，将 App 拖到应用程序目录。从 v0.5.7 升级时仍由旧版包内助手执行退出安装，请先退出其他正在运行的余量副本。见 [v0.5.8 发布记录](STAGE-22-QUOTA-RING-RELEASE.md)。
 - 默认不需要管理员权限、不自动打开应用、不改登录项；应用仍未做 Apple 公证，不自动移除 quarantine 或修改系统安全设置。
 - 拒绝覆盖软链接或其他应用；同目录安装使用锁避免并发替换。只有当余量从待替换的安装目录运行时才会拒绝安装——从其他目录运行的副本不影响本目录的安装。
 - 同一安装目录下的旧名「余量.app」会在安装成功后迁移到「余量 AI Quota Monitor.app」；安装失败时恢复旧名。
@@ -42,6 +42,17 @@ node --test Tests/installer.test.mjs
 真实包测试需要 macOS 和本地 `artifacts/AI-Quota-Monitor-v0.5.5-macos-universal.zip`，可通过 `REXQUOTA_TEST_ARCHIVE` 指向同一已验证发布包。测试仅安装到随机临时目录。测试中的网络故障、坏哈希、签名失败、旧名迁移、archive 模式、wait-pid 和最终 rename 失败用于检验旧版保留与回滚，实际下载和生产执行另行记录。
 
 安装器真源为 `rex-quota/scripts/install.sh`，发布时逐字节复制到网站的 `public/install-rexquota.sh`。以后发新版本必须同步安装器中的版本与 SHA-256，并核对下载页、实际发布包和脚本 pin 一致。未发布前不将上述公网命令标为已可用。
+
+### v0.5.8 / build 22 正式渠道（2026-11-23）
+
+网站生产提交 `bba32f1`。三个渠道均指向 v0.5.8 / build 22 的通用包 `AI-Quota-Monitor-v0.5.8-macos-universal.zip`（2,743,935 字节，SHA-256 `d7d7d7518d947071f2330d151a33f854ebd41d6d49bd0fe9683e3e94f16e8301`）：
+
+- **官网下载**：[工具页](https://www.huanghao.ink/tools/) 显示 v0.5.8 / build 22、文件大小与 SHA-256。
+- **终端安装**：[公网脚本](https://www.huanghao.ink/install-rexquota.sh) 的 SHA-256 为 `e3aae4ef2a6682d2152752b7664ae80dd4492784f55934129142b1325364bf4b`，与本地 `scripts/install.sh` 逐字节一致。本轮只读取并比对脚本，未执行公网终端安装。
+- **应用内升级**：2026-11-23，在隔离 Seatbelt 沙箱（macOS 26.6.2 / arm64）中，原签名 v0.5.7 / build 21 通过 `--verify-update-flow` 使用默认 `www.huanghao.ink` HTTPS 清单（沙箱内 DNS 不可用，出网经本机代理），调用原 v0.5.7 包内助手退出安装。磁盘上的 v0.5.8 / build 22 与独立下载的冻结 ZIP 解包树逐文件一致；arm64/x86_64 严格验签均通过（团队 `MS5XU6JBSM`），测试偏好不变，无残留进程。新版未启动；未测试定时调度、真实账户、Intel 真机或 Apple 公证。宿主上运行中的余量未被替换或退出。
+- **清单**：`latest.json` 为 schema 1、version 0.5.8、build 22、minOS 14.0，未写 `publishedAt`。
+
+状态：`DEPLOYED_VERIFIED`（生产域名页面、脚本字节、清单与 ZIP 哈希；应用内 HTTPS 退出升级）。v0.5.7 的版本化 ZIP 仍保留并可下载。
 
 ### v0.5.7 / build 21 正式渠道（2026-11-22）
 

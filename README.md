@@ -2,11 +2,13 @@
 
 AI Quota Monitor is a native macOS menu bar app that shows AI usage quota and balance for ChatGPT (Codex), Antigravity, Claude, Grok Bot and DeepSeek in one narrow rail, with edge docking, low-quota alerts and a desktop rail.
 
-**v0.5.7 / build 21（2026-11-22 正式发布）。** AGY 优先展示与配置模型唯一匹配的分组。该组为 `0%` 时，只有两次可比的新鲜观察显示唯一备选分组在同一重置周期内下降，才暂时切换主值；实际会话模型与权限仍未确认。DeepSeek 恢复本机密钥录入，消耗速度只用同一凭据、同一币种的成功余额读数，跳过充值区间。ZIP 内安装助手需要显式提供本地归档、哈希和目标版本，不会自行下载旧版。见 [v0.5.7 候选验收与生产实测](docs/STAGE-21-LOCAL-CANDIDATE.md)。
+**v0.5.8 / build 22（2026-11-23 正式发布）。** 应用图标更新为缎金「余量环」；应用标识、菜单栏服务图标与额度读取行为不变。该包由 v0.5.7 的构建加上新图标生成，ZIP 内安装助手是构建时的脚本快照；应用内升级由调用方显式提供本地归档、SHA-256 和目标版本。见 [v0.5.8 发布记录](docs/STAGE-22-QUOTA-RING-RELEASE.md)。
 
-- **官网下载**：[工具页](https://www.huanghao.ink/tools/) 提供 v0.5.7 / build 21 的 macOS 通用 ZIP（rc3）。
-- **终端安装**：[正式安装器](https://www.huanghao.ink/install-rexquota.sh) 固定下载同一 ZIP；本地源码脚本与该正式脚本逐字节一致。本轮未执行终端安装。
-- **应用内升级**：[正式 HTTPS 清单](https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json) 指向同一 ZIP。2026-11-22T18:20:17Z 在隔离的 macOS Sonoma 14.8.7 / arm64 中实测，原签名 v0.5.6 / build 20 通过 `--verify-update-flow` 使用默认清单并由旧助手退出安装，磁盘变为 v0.5.7 / build 21。新版未启动；未测试定时调度、真实账户、Intel 真机或 Apple 公证。从 v0.5.6 升级前请先退出其他运行中的余量副本。
+- **官网下载**：[工具页](https://www.huanghao.ink/tools/) 提供 v0.5.8 / build 22 的 macOS 通用 ZIP。
+- **终端安装**：[正式安装器](https://www.huanghao.ink/install-rexquota.sh) 固定下载同一 ZIP；本地源码脚本与该正式脚本逐字节一致。本轮未执行公网终端安装。
+- **应用内升级**：[正式 HTTPS 清单](https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json) 指向同一 ZIP。2026-11-23 在隔离沙箱中实测，原签名 v0.5.7 / build 21 使用默认 HTTPS 清单，由原包内助手退出安装为 v0.5.8 / build 22；安装树与冻结 ZIP 解包结果一致，arm64/x86_64 严格验签通过（团队 `MS5XU6JBSM`），测试偏好不变。新版未启动；未测试定时调度、真实账户、Intel 真机或 Apple 公证。从 v0.5.7 升级前请先退出其他运行中的余量副本。
+
+**v0.5.7 / build 21（2026-11-22 正式发布）。** AGY 优先展示与配置模型唯一匹配的分组。该组为 `0%` 时，只有两次可比的新鲜观察显示唯一备选分组在同一重置周期内下降，才暂时切换主值；实际会话模型与权限仍未确认。DeepSeek 恢复本机密钥录入，消耗速度只用同一凭据、同一币种的成功余额读数，跳过充值区间。ZIP 内安装助手需要显式提供本地归档、哈希和目标版本，不会自行下载旧版。见 [v0.5.7 候选验收与生产实测](docs/STAGE-21-LOCAL-CANDIDATE.md)。
 
 **v0.5.6 / build 20：DeepSeek 消耗速度。** 详情新增一行消耗速度：用本机记录的真实余额读数之间的差额计算日均消耗，余额未动显示「未变动」，样本不足显示「观察中」。余额接口只返回金额、不返回 token，因此不把余额换算成 token 数——任何换算都必须假设模型价格、输入输出比例与无缓存命中，误差会让一个看起来很精确的数字失真。读数记录在独立的 `balance-history.json`，充值导致的余额上升不计为负消耗。同时修复安装包内嵌脚本：此前包内 `Resources/install.sh` 固化了旧版本 pin，运行后会装回上一版；现在改为本地包模式，执行后装的就是本版本。详见 [DeepSeek 消耗速度](docs/STAGE-20-DEEPSEEK-SPEND-RATE.md)。
 
