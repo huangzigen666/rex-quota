@@ -538,6 +538,28 @@ struct QuotaTests {
         let legacy = try JSONEncoder().encode([BalanceReading(at: 1000, amount: 10)])
         try expect((try? JSONDecoder().decode(DeepSeekBalanceSeries.self, from: legacy)) == nil, "legacy unscoped history cannot be restored")
     }
+    func testAgyMultiAccountSnapshotCodable() throws {
+        var snap = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "Antigravity CLI", observedAt: 1000, windows: [
+            QuotaWindow(id: "agy:0:0", label: "Gemini · 本周", remainingPercent: 90, windowMinutes: 10080)
+        ])
+        snap.agyActiveAccount = "account2"
+        snap.agyFailoverNote = "已自动切换至 account2 · default 冷却中，预计 10m 后恢复"
+        snap.agyAccounts = [
+            AgyAccountSnapshot(id: "default", status: "LIVE", source: "Antigravity CLI", observedAt: 1000, windows: [
+                QuotaWindow(id: "agy:0:0", label: "Gemini · 本周", remainingPercent: 0, windowMinutes: 10080)
+            ], cooldownUntil: 1600, isActive: false),
+            AgyAccountSnapshot(id: "account2", status: "LIVE", source: "Antigravity CLI", observedAt: 1000, windows: [
+                QuotaWindow(id: "agy:0:0", label: "Gemini · 本周", remainingPercent: 90, windowMinutes: 10080)
+            ], cooldownUntil: nil, isActive: true)
+        ]
+        let encoded = try JSONEncoder().encode(snap)
+        let decoded = try JSONDecoder().decode(ProviderSnapshot.self, from: encoded)
+        try expect(decoded.agyActiveAccount == "account2", "agyActiveAccount should round-trip")
+        try expect(decoded.agyAccounts?.count == 2, "agyAccounts count should round-trip")
+        try expect(decoded.agyAccounts?.last?.isActive == true, "active flag should round-trip")
+        try expect(decoded.agyFailoverNote?.contains("account2") == true, "failover note should round-trip")
+    }
+
     static func main() async throws {
         let checks = QuotaTests()
         let arguments = CommandLine.arguments
@@ -593,6 +615,7 @@ struct QuotaTests {
         try checks.testRefreshLedger()
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
-        print("23 Swift check groups passed (domain, parsers, AGY overview/lifecycle and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
+        try checks.testAgyMultiAccountSnapshotCodable()
+        print("24 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
     }
 }

@@ -149,6 +149,11 @@ struct QuotaRing: View {
                 Circle().stroke(palette.secondary.opacity(0.28), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [1, 4]))
             }
             AgentGlyph(id: provider.id, color: identity.opacity(stale ? 0.65 : 1))
+            if provider.id == "agy", let active = provider.agyActiveAccount, active != "default" {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                    .overlay(Circle().stroke(palette.background, lineWidth: 1.5))
+                    .offset(x: -diameter * 0.34, y: diameter * 0.34)
+            }
             if stale || low || (value != nil && value! <= 15) {
                 Circle().fill(palette.low).frame(width: 5, height: 5)
                     .overlay(Circle().stroke(palette.background, lineWidth: 2))
@@ -156,7 +161,7 @@ struct QuotaRing: View {
             }
         }.padding(2).frame(width: diameter, height: diameter)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(provider.name) \(value.map(QuotaFormatting.percent) ?? "未接入")\(provider.id == "agy" ? (provider.agyDisplayHeadline(at: now).map { "，\($0.label)额度剩余" } ?? "") : "")")
+        .accessibilityLabel("\(provider.name)\(provider.id == "agy" ? (provider.agyActiveAccount.map { "（\($0)）" } ?? "") : "") \(value.map(QuotaFormatting.percent) ?? "未接入")\(provider.id == "agy" ? (provider.agyDisplayHeadline(at: now).map { "，\($0.label)额度剩余" } ?? "") : "")")
     }
 }
 
@@ -166,12 +171,34 @@ struct RailDetails: View {
     let now: Date
     let palette: Palette
     @State private var topUpIssue: String?
+    @State private var selectedAgyAccountID: String?
+    @State private var agySwitchMessage: String?
+    private var effectiveProvider: ProviderSnapshot {
+        guard provider.id == "agy",
+              let accounts = provider.agyAccounts,
+              !accounts.isEmpty else { return provider }
+        let targetID = selectedAgyAccountID ?? provider.agyActiveAccount ?? accounts.first?.id
+        guard let matched = accounts.first(where: { $0.id == targetID }) else { return provider }
+        var copy = ProviderSnapshot(
+            id: provider.id, name: provider.name, status: matched.status,
+            source: matched.source, observedAt: matched.observedAt, note: matched.note,
+            windows: matched.windows
+        )
+        copy.agyObservation = provider.agyObservation
+        copy.agyModel = matched.agyModel ?? provider.agyModel
+        copy.agyIssues = matched.agyIssues
+        copy.agyAccounts = accounts
+        copy.agyActiveAccount = provider.agyActiveAccount
+        copy.agyFailoverNote = provider.agyFailoverNote
+        return copy
+    }
     // Low independent buckets (for example an exhausted Gemini 4 Argon weekly quota)
     // are shown first and in amber instead of being buried below healthy rows.
     private var secondaryWindows: [QuotaWindow] {
         // AGY has no single primary window; the big number is a derived headline, so every
         // observed bucket stays listed rather than hiding one behind it.
-        let rest = provider.id == "agy" ? provider.windows : provider.windows.filter { $0.id != provider.primary?.id }
+        let active = effectiveProvider
+        let rest = active.id == "agy" ? active.windows : active.windows.filter { $0.id != active.primary?.id }
         return rest.enumerated().sorted { left, right in
             let leftValue = left.element.usableRemaining(at: now)
             let rightValue = right.element.usableRemaining(at: now)
@@ -209,14 +236,36 @@ struct RailDetails: View {
                 QuotaRing(provider: provider, now: now, palette: palette, diameter: 48)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(provider.name).font(.system(size: 17, weight: .semibold))
-                    Text(railStatus(provider, now: now)).font(.system(size: 11)).foregroundStyle(palette.secondary)
+                    Text(railStatus(effectiveProvider, now: now)).font(.system(size: 11)).foregroundStyle(palette.secondary)
                 }
                 Spacer(minLength: 0)
             }
-            let agyHeadline = provider.id == "agy" ? provider.agyDisplayHeadline(at: now) : nil
+            if provider.id == "agy", let accounts = provider.agyAccounts, accounts.count > 1 {
+                VStack(alignment: .leading, spacing: 7) {
+                    if let note = provider.agyFailoverNote, !note.isEmpty {
+                        Text(note)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(provider.agyActiveAccount != "default" ? palette.low : palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    let currentID = selectedAgyAccountID ?? provider.agyActiveAccount ?? accounts.first?.id
+                    HStack(spacing: 6) {
+                        ForEach(accounts) { acct in
+                            agyAccountChip(acct, currentID: currentID)
+                        }
+                    }
+                    if let msg = agySwitchMessage {
+                        Text(msg)
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.secondary)
+                    }
+                }
+            }
+            let shownProvider = effectiveProvider
+            let agyHeadline = shownProvider.id == "agy" ? shownProvider.agyDisplayHeadline(at: now) : nil
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text(remainingText(provider, now: now)).font(.system(size: 32, weight: .medium, design: .rounded)).monospacedDigit()
-                Text(provider.balance != nil ? "可用余额" : provider.id == "agy" ? (agyHeadline.map { "\($0.label)额度剩余" } ?? "额度概览") : "剩余额度")
+                Text(remainingText(shownProvider, now: now)).font(.system(size: 32, weight: .medium, design: .rounded)).monospacedDigit()
+                Text(shownProvider.balance != nil ? "可用余额" : shownProvider.id == "agy" ? (agyHeadline.map { "\($0.label)额度剩余" } ?? "额度概览") : "剩余额度")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(palette.secondary)
             }
             if provider.refreshIssue != nil {
@@ -256,7 +305,7 @@ struct RailDetails: View {
             if let headline = agyHeadline {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("取数规则").font(.system(size: 12, weight: .medium))
-                    Text(headline.agyExplanation(configuredModel: provider.agyModel) + "；分组与周期不换算")
+                    Text(headline.agyExplanation(configuredModel: effectiveProvider.agyModel) + "；分组与周期不换算")
                         .font(.system(size: 10)).foregroundStyle(palette.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -346,6 +395,32 @@ struct RailDetails: View {
             .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(palette.border, lineWidth: 1))
             .preferredColorScheme(palette.dark ? .dark : .light)
     }
+    @ViewBuilder
+    private func agyAccountChip(_ acct: AgyAccountSnapshot, currentID: String?) -> some View {
+        let isSelected = acct.id == currentID
+        let isCooling = (acct.cooldownUntil ?? 0) > now.timeIntervalSince1970
+        let dotColor: Color = acct.isActive ? .green : (isCooling ? palette.low : palette.secondary.opacity(0.45))
+        Button {
+            selectedAgyAccountID = acct.id
+            do {
+                try AntigravityAccountControl.setPreferredAccount(acct.id)
+                agySwitchMessage = "已切换优先账号为 \(acct.id)（下条请求生效）"
+                keyStore?.refresh()
+            } catch {
+                agySwitchMessage = "切换失败：\(error.localizedDescription)"
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Circle().fill(dotColor).frame(width: 5, height: 5)
+                Text(acct.id).font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+            }
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .foregroundStyle(isSelected ? palette.ink : palette.secondary)
+            .background(isSelected ? palette.accent.opacity(0.14) : palette.inset, in: Capsule())
+            .overlay(Capsule().stroke(isSelected ? palette.accent.opacity(0.42) : palette.border, lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+
     private func openTopUp() {
         guard let url = ProviderLinks.topUpURL(for: provider.id) else { return }
         if NSWorkspace.shared.open(url) {

@@ -39,6 +39,50 @@ public struct DeepSeekKeyRevision: Sendable {
     public func accepts(_ revision: UInt64) -> Bool { revision == value }
 }
 
+public enum AntigravityAccountControl {
+    public static func preferredAccountURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = environment["CLHUB_AGY_PREFERRED_FILE"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        let home = environment["HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.homeDirectoryForCurrentUser
+        return home.appendingPathComponent(".claude-agy/preferred_account")
+    }
+
+    public static func preferredAccount(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        let url = preferredAccountURL(environment: environment)
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public static func setPreferredAccount(_ id: String, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        let url = preferredAccountURL(environment: environment)
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data((id + "\n").utf8).write(to: url, options: .atomic)
+    }
+}
+
+public struct AgyAccountSnapshot: Codable, Identifiable, Sendable, Equatable {
+    public var id: String
+    public var status: String
+    public var source: String
+    public var observedAt: Double?
+    public var note: String
+    public var windows: [QuotaWindow]
+    public var agyModel: String?
+    public var agyIssues: [String]?
+    public var cooldownUntil: Double?
+    public var isActive: Bool
+    public init(id: String, status: String, source: String, observedAt: Double? = nil, note: String = "",
+                windows: [QuotaWindow] = [], agyModel: String? = nil, agyIssues: [String]? = nil,
+                cooldownUntil: Double? = nil, isActive: Bool = false) {
+        self.id = id; self.status = status; self.source = source; self.observedAt = observedAt
+        self.note = note; self.windows = windows; self.agyModel = agyModel; self.agyIssues = agyIssues
+        self.cooldownUntil = cooldownUntil; self.isActive = isActive
+    }
+}
+
 public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var name: String
@@ -57,6 +101,9 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var agyModel: String?
     public var agyObservation: Bool?
     public var agyIssues: [String]?
+    public var agyAccounts: [AgyAccountSnapshot]?
+    public var agyActiveAccount: String?
+    public var agyFailoverNote: String?
     public var inferredAgyGroup: String?
     var inferredAgyUntil: Double?
     public var agySummary: String {

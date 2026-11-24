@@ -194,11 +194,76 @@ public struct ProviderClient: Sendable {
                     try guardData.write(to: file, options: .atomic)
                     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
                 }
-                var env = environment; env["PATH"] = directory.path + ":" + (env["PATH"] ?? "")
-                env["BROWSER"] = directory.appendingPathComponent("browser-guard").path
+                var baseEnv = environment; baseEnv["PATH"] = directory.path + ":" + (baseEnv["PATH"] ?? "")
+                baseEnv["BROWSER"] = directory.appendingPathComponent("browser-guard").path
                 let currentModel = AntigravityEnvironment.detectCurrentModel(environment: environment)
-                let raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: env, timeout: 40)
-                return try QuotaParsing.agyCommand(raw, currentModel: currentModel)
+                var accounts = discoverAgyAccounts(environment: environment)
+                if let preferred = AntigravityAccountControl.preferredAccount(environment: environment),
+                   let idx = accounts.firstIndex(where: { $0.id == preferred }) {
+                    let picked = accounts.remove(at: idx)
+                    accounts.insert(picked, at: 0)
+                }
+                let cooldowns = readAgyCooldowns(environment: environment, model: currentModel)
+                let now = Date()
+                let nowEpoch = now.timeIntervalSince1970
+                let primaryID = accounts.first?.id ?? "default"
+                let activeID = accounts.first(where: { (cooldowns[$0.id] ?? 0) <= nowEpoch })?.id ?? primaryID
+
+                if accounts.count <= 1 {
+                    let raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: baseEnv, timeout: 40)
+                    var snap = try QuotaParsing.agyCommand(raw, currentModel: currentModel)
+                    snap.agyActiveAccount = "default"
+                    if let cd = cooldowns["default"], cd > nowEpoch {
+                        snap.agyFailoverNote = "主账号冷却中，预计 \(Self.formatCooldown(cd - nowEpoch)) 后恢复"
+                    }
+                    return snap
+                }
+
+                var accountSnapshots: [AgyAccountSnapshot] = []
+                var primarySnapshot: ProviderSnapshot?
+                for account in accounts {
+                    var accEnv = baseEnv
+                    if let home = account.home { accEnv["HOME"] = home }
+                    let isActive = account.id == activeID
+                    let cd = cooldowns[account.id]
+                    do {
+                        let raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: accEnv, timeout: 40)
+                        let parsed = try QuotaParsing.agyCommand(raw, currentModel: currentModel)
+                        let item = AgyAccountSnapshot(
+                            id: account.id, status: parsed.status, source: parsed.source,
+                            observedAt: parsed.observedAt, note: parsed.note, windows: parsed.windows,
+                            agyModel: parsed.agyModel, agyIssues: parsed.agyIssues,
+                            cooldownUntil: cd, isActive: isActive
+                        )
+                        accountSnapshots.append(item)
+                        if isActive { primarySnapshot = parsed }
+                    } catch {
+                        let reason = error as? QuotaFailure ?? (error is CancellationError ? .cancelled : .network)
+                        accountSnapshots.append(AgyAccountSnapshot(
+                            id: account.id, status: reason == .needsAuth ? "NEEDS_AUTH" : "ERROR",
+                            source: "Antigravity CLI /usage · 只读命令", observedAt: nowEpoch,
+                            note: reason.note, agyModel: currentModel, cooldownUntil: cd, isActive: isActive
+                        ))
+                    }
+                }
+
+                var result = primarySnapshot
+                    ?? accountSnapshots.first(where: { $0.status == "LIVE" }).map {
+                        var s = ProviderSnapshot(id: "agy", name: "Antigravity", status: $0.status, source: $0.source, observedAt: $0.observedAt, note: $0.note, windows: $0.windows)
+                        s.agyObservation = true; s.agyModel = $0.agyModel; s.agyIssues = $0.agyIssues
+                        return s
+                    }
+                    ?? QuotaParsing.unavailable("agy", status: "ERROR", note: "未能读取任何 Antigravity 账号额度")
+                result.agyAccounts = accountSnapshots
+                result.agyActiveAccount = activeID
+                if activeID != primaryID, let primCD = cooldowns[primaryID], primCD > nowEpoch {
+                    result.agyFailoverNote = "已自动切换至 \(activeID) · \(primaryID) 冷却中，预计 \(Self.formatCooldown(primCD - nowEpoch)) 后恢复"
+                } else if activeID != "default" {
+                    result.agyFailoverNote = "当前优先使用 \(activeID) · 共 \(accounts.count) 个账号"
+                } else {
+                    result.agyFailoverNote = "当前使用 default · 自动补位就绪（共 \(accounts.count) 个账号）"
+                }
+                return result
             case "deepseek":
                 return await readDeepSeek().snapshot
             case "grok":
@@ -282,6 +347,67 @@ public struct ProviderClient: Sendable {
             return data
         } catch let error as QuotaFailure { throw error }
         catch { throw Task.isCancelled ? QuotaFailure.cancelled : .network }
+    }
+
+    private struct AgyAccountEntry {
+        let id: String
+        let home: String?
+    }
+
+    private func discoverAgyAccounts(environment: [String: String]) -> [AgyAccountEntry] {
+        var result = [AgyAccountEntry(id: "default", home: nil)]
+        let fm = FileManager.default
+        let homeDir = environment["HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? fm.homeDirectoryForCurrentUser
+        let base = environment["CLHUB_AGY_ACCOUNTS_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? homeDir.appendingPathComponent(".clhub-agy-accounts", isDirectory: true)
+        guard let names = try? fm.contentsOfDirectory(atPath: base.path) else { return result }
+        for name in names.sorted() where !name.hasPrefix(".") {
+            let accHome = base.appendingPathComponent(name, isDirectory: true)
+            let cliDir = accHome.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: cliDir.path, isDirectory: &isDir), isDir.boolValue {
+                result.append(AgyAccountEntry(id: name, home: accHome.path))
+            }
+        }
+        return result
+    }
+
+    private func readAgyCooldowns(environment: [String: String], model: String?) -> [String: Double] {
+        let fm = FileManager.default
+        let homeDir = environment["HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? fm.homeDirectoryForCurrentUser
+        let quotaURL = environment["CLHUB_AGY_STATE_FILE"].map { URL(fileURLWithPath: $0) }
+            ?? homeDir.appendingPathComponent(".claude-agy/quota.json")
+        guard let data = try? Data(contentsOf: quotaURL),
+              let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        let now = Date().timeIntervalSince1970
+        var out: [String: Double] = [:]
+
+        func activeReset(in map: [String: Any]) -> Double? {
+            if let model, let entry = map[model] as? [String: Any], let reset = entry["reset_at"] as? Double, reset > now {
+                return reset
+            }
+            let active = map.values.compactMap { ($0 as? [String: Any])?["reset_at"] as? Double }.filter { $0 > now }
+            return active.min()
+        }
+
+        if let accounts = doc["accounts"] as? [String: Any] {
+            for (aid, rawMap) in accounts {
+                if let map = rawMap as? [String: Any], let reset = activeReset(in: map) {
+                    out[aid] = reset
+                }
+            }
+        }
+        if out["default"] == nil, let models = doc["models"] as? [String: Any], let reset = activeReset(in: models) {
+            out["default"] = reset
+        }
+        return out
+    }
+
+    private static func formatCooldown(_ seconds: Double) -> String {
+        let sec = max(1, Int(seconds.rounded(.up)))
+        if sec >= 3600 { return "\(sec / 3600)h\((sec % 3600) / 60)m" }
+        if sec >= 60 { return "\(sec / 60)m" }
+        return "\(sec)s"
     }
 }
 
