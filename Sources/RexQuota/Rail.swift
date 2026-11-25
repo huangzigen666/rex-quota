@@ -245,7 +245,7 @@ struct RailDetails: View {
                     if let note = provider.agyFailoverNote, !note.isEmpty {
                         Text(note)
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(provider.agyActiveAccount != "default" ? palette.low : palette.secondary)
+                            .foregroundStyle(note.contains("冷却中") ? palette.low : palette.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     let currentID = selectedAgyAccountID ?? provider.agyActiveAccount ?? accounts.first?.id
@@ -398,14 +398,15 @@ struct RailDetails: View {
     @ViewBuilder
     private func agyAccountChip(_ acct: AgyAccountSnapshot, currentID: String?) -> some View {
         let isSelected = acct.id == currentID
+        let cooling = (acct.coolingModels ?? [:]).filter { $0.value > now.timeIntervalSince1970 }
         let isCooling = (acct.cooldownUntil ?? 0) > now.timeIntervalSince1970
         let dotColor: Color = acct.isActive ? .green : (isCooling ? palette.low : palette.secondary.opacity(0.45))
         Button {
             selectedAgyAccountID = acct.id
             do {
-                try AntigravityAccountControl.setPreferredAccount(acct.id)
+                if let keyStore { try keyStore.preferAgyAccount(acct.id) }
+                else { try AntigravityAccountControl.setPreferredAccount(acct.id) }
                 agySwitchMessage = "已切换优先账号为 \(acct.id)（下条请求生效）"
-                keyStore?.refresh()
             } catch {
                 agySwitchMessage = "切换失败：\(error.localizedDescription)"
             }
@@ -419,6 +420,7 @@ struct RailDetails: View {
             .background(isSelected ? palette.accent.opacity(0.14) : palette.inset, in: Capsule())
             .overlay(Capsule().stroke(isSelected ? palette.accent.opacity(0.42) : palette.border, lineWidth: 1))
         }.buttonStyle(.plain)
+            .help(cooling.isEmpty ? "\(acct.id)：没有模型在冷却" : "\(acct.id) 冷却中的模型：" + cooling.keys.sorted().joined(separator: "、"))
     }
 
     private func openTopUp() {

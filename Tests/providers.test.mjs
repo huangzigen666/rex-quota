@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { parseCodex, parseClaude, parseAgy, parseDeepSeek, readCodex } from '../scripts/providers.mjs';
+import { parseCodex, parseClaude, parseAgy, parseAgyObservation, parseDeepSeek, readCodex } from '../scripts/providers.mjs';
+
+test('agy untouched Claude/GPT group (reset 1970 epoch) stays visible', () => {
+  const result = parseAgyObservation([{ name: 'Claude and GPT models', buckets: [
+    { id: '3p-weekly', window: 'weekly', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+    { id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' }] }], 1000, false);
+  assert.equal(result.agyIssues.length, 0);
+  assert.equal(result.windows.length, 2);
+  assert.equal(result.windows[0].remainingPercent, 100);
+  assert.equal(result.windows[0].resetsAt, null);
+});
 
 test('Codex protocol works with fragmented replies and no inference methods', async () => {
   const result = await readCodex({ command: process.execPath, prefix: [fileURLToPath(new URL('./fixtures/mock-codex.mjs', import.meta.url))], timeout: 3000 });

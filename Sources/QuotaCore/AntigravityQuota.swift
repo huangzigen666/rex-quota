@@ -53,7 +53,11 @@ extension QuotaParsing {
                             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                             reset = (formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value))?.timeIntervalSince1970
                         }
-                        guard let reset, reset.isFinite, reset > 0 else { throw QuotaFailure.invalidResponse }
+                        guard let value = reset, value.isFinite, value >= 0 else { throw QuotaFailure.invalidResponse }
+                        // Upstream reports an untouched window (for example an account that never used
+                        // its Claude/GPT group) as 100% with reset 1970-01-01T00:00:00Z: no reset is
+                        // scheduled. Rejecting it silently hid that whole group.
+                        if value == 0 { reset = nil }
                     }
                     let periodLabel = minutes == 300 ? "5 小时" : minutes == 10080 ? "本周" : period
                     rows.append(QuotaWindow(id: rowID, label: name + " · " + (relay ? id + " · " : "") + periodLabel,

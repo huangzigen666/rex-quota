@@ -74,12 +74,39 @@ public struct AgyAccountSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var agyIssues: [String]?
     public var cooldownUntil: Double?
     public var isActive: Bool
+    /// Model id -> cooldown end recorded by the bridge. A cooldown is per model, never
+    /// for the whole account: the bridge only skips this account for those models.
+    public var coolingModels: [String: Double]?
     public init(id: String, status: String, source: String, observedAt: Double? = nil, note: String = "",
                 windows: [QuotaWindow] = [], agyModel: String? = nil, agyIssues: [String]? = nil,
-                cooldownUntil: Double? = nil, isActive: Bool = false) {
+                cooldownUntil: Double? = nil, isActive: Bool = false, coolingModels: [String: Double]? = nil) {
         self.id = id; self.status = status; self.source = source; self.observedAt = observedAt
         self.note = note; self.windows = windows; self.agyModel = agyModel; self.agyIssues = agyIssues
-        self.cooldownUntil = cooldownUntil; self.isActive = isActive
+        self.cooldownUntil = cooldownUntil; self.isActive = isActive; self.coolingModels = coolingModels
+    }
+}
+
+public enum AgyAccountRouting {
+    /// The bridge tries the preferred account first for every model and only falls through
+    /// for a model that account has in cooldown. The account shown must follow the same rule.
+    public static func activeAccount(ordered ids: [String]) -> String { ids.first ?? "default" }
+
+    public static func note(active: String, ordered ids: [String], cooling: [String: [String: Double]], at now: Double) -> String {
+        let own = (cooling[active] ?? [:]).filter { $0.value > now }
+        guard !own.isEmpty else { return "当前使用 \(active) · 共 \(ids.count) 个账号，某个模型冷却时该模型自动改用其他账号" }
+        let names = own.keys.sorted()
+        let shown = names.prefix(3).joined(separator: "、") + (names.count > 3 ? " 等 \(names.count) 个模型" : "")
+        let wait = format(own.values.min()! - now)
+        let backup = ids.first { id in id != active && names.contains { ((cooling[id] ?? [:])[$0] ?? 0) <= now } }
+        let route = backup.map { "这些模型的请求会改用 \($0)" } ?? "其他账号也在冷却"
+        return "当前使用 \(active) · \(shown) 冷却中（最早约 \(wait) 后恢复），\(route)"
+    }
+
+    public static func format(_ seconds: Double) -> String {
+        let sec = max(1, Int(seconds.rounded(.up)))
+        if sec >= 3600 { return "\(sec / 3600)h\((sec % 3600) / 60)m" }
+        if sec >= 60 { return "\(sec / 60)m" }
+        return "\(sec)s"
     }
 }
 
@@ -339,6 +366,29 @@ public struct RefreshLedger: Sendable {
     }
     public mutating func markDue(_ id: String, at now: Date) {
         due[id] = now.timeIntervalSince1970
+    }
+    /// A manual switch must show the chosen account at once from the rows already read,
+    /// instead of keeping the previous account until the next slow CLI read lands.
+    @discardableResult public mutating func preferAgyAccount(_ accountID: String, at now: Date) -> Bool {
+        guard let index = providers.firstIndex(where: { $0.id == "agy" }),
+              var accounts = providers[index].agyAccounts,
+              let picked = accounts.firstIndex(where: { $0.id == accountID }) else { return false }
+        let order = [accountID] + accounts.map(\.id).filter { $0 != accountID }
+        for i in accounts.indices { accounts[i].isActive = accounts[i].id == accountID }
+        let chosen = accounts[picked]
+        var next = providers[index]
+        next.status = chosen.status; next.source = chosen.source; next.observedAt = chosen.observedAt
+        next.windows = chosen.windows; next.agyIssues = chosen.agyIssues
+        next.inferredAgyGroup = nil; next.inferredAgyUntil = nil
+        next.agyAccounts = accounts
+        next.agyActiveAccount = accountID
+        let cooling = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0.coolingModels ?? [:]) })
+        next.agyFailoverNote = AgyAccountRouting.note(active: accountID, ordered: order, cooling: cooling, at: now.timeIntervalSince1970)
+        next.updateAntigravityModel(agyModel)
+        providers[index] = next
+        agyObservationModel = nil
+        due["agy"] = now.timeIntervalSince1970
+        return true
     }
     @discardableResult public mutating func accept(_ value: ProviderSnapshot, at now: Date) -> Bool {
         var incoming = value

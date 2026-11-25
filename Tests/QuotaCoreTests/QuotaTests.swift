@@ -559,6 +559,48 @@ struct QuotaTests {
         try expect(decoded.agyAccounts?.last?.isActive == true, "active flag should round-trip")
         try expect(decoded.agyFailoverNote?.contains("account2") == true, "failover note should round-trip")
     }
+    // Real shape from an account that never used its Claude/GPT group (2026-11-24).
+    func testAgyUntouchedGroupStaysVisible() throws {
+        let raw = #"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.72,"reset_time":"1970-01-08T00:00:00Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#
+        let agy = try QuotaParsing.agyCommand(Data(raw.utf8), at: now)
+        try expect(agy.agyIssues?.isEmpty == true, "epoch-0 reset is not an invalid record")
+        let third = agy.windows.filter { $0.groupName == "Claude and GPT models" }
+        try expect(third.count == 2, "Claude/GPT rows must be kept")
+        try expect(third.allSatisfy { $0.resetsAt == nil && $0.usableRemaining(at: now) == 100 }, "untouched window is fully usable with no reset")
+        try expect(agy.freshness(at: now) == "LIVE", "an untouched window must not mark AGY reset-pending")
+    }
+    // A cooldown of one model on the preferred account must not swap the account shown.
+    func testAgyPreferredAccountIsShown() throws {
+        let order = ["default", "account2"]
+        try expect(AgyAccountRouting.activeAccount(ordered: order) == "default", "preferred account is first in bridge order")
+        let cooling = ["default": ["gemini-4-hydrogen-medium": 1600.0], "account2": [:]]
+        let note = AgyAccountRouting.note(active: "default", ordered: order, cooling: cooling, at: 1000)
+        try expect(note.contains("gemini-4-hydrogen-medium") && note.contains("改用 account2"), "note names the cooling model and its route")
+        try expect(AgyAccountRouting.note(active: "default", ordered: order, cooling: ["default": ["m": 900]], at: 1000).contains("冷却中") == false, "expired cooldown is ignored")
+
+        var snap = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "Antigravity CLI", observedAt: 1000, windows: [
+            QuotaWindow(id: "agy:0:0", label: "Gemini · 本周", remainingPercent: 72, windowMinutes: 10080)
+        ])
+        snap.agyObservation = true
+        snap.agyActiveAccount = "account2"
+        snap.agyAccounts = [
+            AgyAccountSnapshot(id: "default", status: "LIVE", source: "Antigravity CLI", observedAt: 999, windows: [
+                QuotaWindow(id: "agy:0:0", label: "Gemini · 本周", remainingPercent: 0, windowMinutes: 10080),
+                QuotaWindow(id: "agy:1:0", label: "Claude and GPT models · 本周", remainingPercent: 80, windowMinutes: 10080)
+            ], coolingModels: ["gemini-4-hydrogen-medium": 1600]),
+            AgyAccountSnapshot(id: "account2", status: "LIVE", source: "Antigravity CLI", observedAt: 1000, windows: [
+                QuotaWindow(id: "agy:0:0", label: "Gemini · 本周", remainingPercent: 72, windowMinutes: 10080)
+            ], isActive: true)
+        ]
+        var ledger = RefreshLedger()
+        try expect(ledger.accept(snap, at: now), "multi-account snapshot accepted")
+        try expect(ledger.preferAgyAccount("default", at: now), "switch applies from rows already read")
+        let shown = ledger.providers.first { $0.id == "agy" }!
+        try expect(shown.agyActiveAccount == "default" && shown.windows.count == 2, "top-level rows follow the chosen account")
+        try expect(shown.agyAccounts?.first(where: { $0.id == "default" })?.isActive == true, "chosen account marked active")
+        try expect(shown.agyFailoverNote?.contains("改用 account2") == true, "note explains per-model fallback")
+        try expect(ledger.ready(at: now).contains("agy"), "switch schedules a fresh read")
+    }
 
     static func main() async throws {
         let checks = QuotaTests()
@@ -616,6 +658,8 @@ struct QuotaTests {
         try checks.testDockingAndWarnings()
         try await checks.testTransport()
         try checks.testAgyMultiAccountSnapshotCodable()
-        print("24 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
+        try checks.testAgyUntouchedGroupStaysVisible()
+        try checks.testAgyPreferredAccountIsShown()
+        print("26 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account, untouched groups, preferred account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
     }
 }

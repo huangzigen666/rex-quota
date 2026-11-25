@@ -111,7 +111,8 @@ export function parseAgyObservation(groups, observedAt, relay, model = null) {
         if (reset != null && typeof reset !== 'number' && typeof reset !== 'string') throw new Error();
         if (typeof reset === 'string' && !/^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])$(?![\s\S])/.test(reset)) throw new Error();
         windows.push({ id, bucketID: bucket.id, label: `${group.name} · ${relay ? bucket.id + ' · ' : ''}${minutes === 300 ? '5 小时' : minutes === 10080 ? '本周' : period}`,
-          remainingPercent: f == null ? null : f * 100, windowMinutes: minutes, resetsAt: timestamp(reset),
+          // Epoch 0 is upstream's "no reset scheduled" for an untouched window; keep the row.
+          remainingPercent: f == null ? null : f * 100, windowMinutes: minutes, resetsAt: (reset === 0 || (typeof reset === 'string' && Date.parse(reset) === 0)) ? null : timestamp(reset),
           ...(bucket.disabled !== undefined ? { disabled: bucket.disabled } : {}), rawPeriod: period });
       } catch { agyIssues.push(`${id}：记录格式无效，未采用`); }
     }

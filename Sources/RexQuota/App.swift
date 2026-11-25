@@ -133,6 +133,13 @@ final class QuotaStore: ObservableObject {
     func refresh() {
         begin(ids: QuotaSnapshot.disconnected.providers.map(\.id))
     }
+    /// Shows the chosen AGY account immediately from the rows already read, then re-reads.
+    func preferAgyAccount(_ id: String) throws {
+        try AntigravityAccountControl.setPreferredAccount(id)
+        ledger.preferAgyAccount(id, at: Date())
+        snapshot = QuotaSnapshot(providers: ledger.providers)
+        begin(ids: ["agy"])
+    }
     func start() {
         guard !running else { return }; running = true
         modeChanged()
@@ -191,6 +198,12 @@ final class QuotaStore: ObservableObject {
                     if result.id == "agy" { self.checkAntigravityModelChange() }
                     let now = Date()
                     let accepted = self.ledger.accept(result, at: now)
+                    // A read that started before a manual switch carries the old order; the
+                    // preference file is what the bridge follows, so the display follows it too.
+                    if result.id == "agy", let preferred = AntigravityAccountControl.preferredAccount(),
+                       let shown = self.ledger.providers.first(where: { $0.id == "agy" }), shown.agyActiveAccount != preferred {
+                        self.ledger.preferAgyAccount(preferred, at: now)
+                    }
                     if let credential { self.recordDeepSeekBalance(result, accepted: accepted, credential: credential, at: now) }
                     self.snapshot = QuotaSnapshot(providers: self.ledger.providers)
                     self.saveSnapshot()
