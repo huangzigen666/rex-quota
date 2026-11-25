@@ -302,6 +302,27 @@ struct RailDetails: View {
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if provider.id == "agy", let third = shownProvider.agyThirdPartyWeekly {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Claude/GPT 本周剩余").font(.system(size: 12, weight: .medium))
+                        Spacer(minLength: 6)
+                        Text(QuotaFormatting.percent(third.usableRemaining(at: now)))
+                            .font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
+                    }
+                    Text(third.resetsAt == nil ? "本周尚未使用，额度未开始计时" : QuotaFormatting.resetDescription(third.resetsAt, now: now))
+                        .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                    if let accounts = provider.agyAccounts, accounts.count > 1 {
+                        // Each account has its own pool; an unused one is easy to waste.
+                        Text(accounts.map { acct in
+                            "\(acct.id) " + (ProviderSnapshot.agyThirdPartyWeekly(in: acct.windows).map { QuotaFormatting.percent($0.usableRemaining(at: now)) } ?? "—")
+                        }.joined(separator: " · "))
+                            .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                    }
+                }
+                .padding(.horizontal, 11).padding(.vertical, 9)
+                .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
             if let headline = agyHeadline {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("取数规则").font(.system(size: 12, weight: .medium))
@@ -440,8 +461,11 @@ struct RailNode: View {
     @State private var hovering = false
     @State private var showDetails = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var helpSuffix: String { lowQuotaSummary(provider, now: now).map { " · " + $0 } ?? "" }
-    private var accessibilitySuffix: String { lowQuotaSummary(provider, now: now).map { "，" + $0 } ?? "" }
+    private var helpSuffix: String { (thirdPartyText.map { " · " + $0 } ?? "") + (lowQuotaSummary(provider, now: now).map { " · " + $0 } ?? "") }
+    private var accessibilitySuffix: String { (thirdPartyText.map { "，" + $0 } ?? "") + (lowQuotaSummary(provider, now: now).map { "，" + $0 } ?? "") }
+    private var thirdPartyText: String? {
+        provider.agyThirdPartyWeekly.map { "Claude/GPT 本周剩余 " + QuotaFormatting.percent($0.usableRemaining(at: now)) }
+    }
     var body: some View {
         Button { showDetails.toggle() } label: {
             VStack(spacing: 2) {
@@ -462,6 +486,12 @@ struct RailNode: View {
                 if !period.isEmpty {
                     Text(period).font(.system(size: 7, weight: .medium))
                         .foregroundStyle(palette.secondary).lineLimit(1)
+                }
+                if let third = provider.agyThirdPartyWeekly {
+                    // Always visible so the separate Claude/GPT weekly pool is not forgotten.
+                    Text("Claude/GPT " + QuotaFormatting.percent(third.usableRemaining(at: now)))
+                        .font(.system(size: 7, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(palette.ink.opacity(0.78)).lineLimit(1).minimumScaleFactor(0.7)
                 }
             }.padding(.vertical, 1).frame(width: 64).foregroundStyle(palette.ink)
                 .background(palette.ink.opacity(hovering || showDetails ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 18))

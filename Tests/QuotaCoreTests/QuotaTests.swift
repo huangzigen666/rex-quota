@@ -568,6 +568,8 @@ struct QuotaTests {
         try expect(third.count == 2, "Claude/GPT rows must be kept")
         try expect(third.allSatisfy { $0.resetsAt == nil && $0.usableRemaining(at: now) == 100 }, "untouched window is fully usable with no reset")
         try expect(agy.freshness(at: now) == "LIVE", "an untouched window must not mark AGY reset-pending")
+        try expect(agy.agyThirdPartyWeekly?.bucketID == "3p-weekly" && agy.agyThirdPartyWeekly?.usableRemaining(at: now) == 100, "Claude/GPT weekly row is found for the always-on line")
+        try expect(ProviderSnapshot.agyThirdPartyWeekly(in: agy.windows.filter { $0.groupName == "Gemini Models" }) == nil, "Gemini is never reported as Claude/GPT")
     }
     // A cooldown of one model on the preferred account must not swap the account shown.
     func testAgyPreferredAccountIsShown() throws {

@@ -222,6 +222,16 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         guard id == "agy" else { return nil }
         return Self.agyConstraint(in: windows, at: now, matching: nil)
     }
+    /// The Claude/GPT group's weekly row. It is a separate pool from Gemini, so it is
+    /// shown on its own and never folded into the Gemini headline.
+    public static func agyThirdPartyWeekly(in windows: [QuotaWindow]) -> QuotaWindow? {
+        windows.first { window in
+            guard window.windowMinutes == 10080, window.disabled != true else { return false }
+            let tokens = Set(agyTokens(window.resolvedAgyGroupName))
+            return !tokens.isDisjoint(with: thirdPartyGroupTokens) && !tokens.contains("gemini")
+        }
+    }
+    public var agyThirdPartyWeekly: QuotaWindow? { id == "agy" ? Self.agyThirdPartyWeekly(in: windows) : nil }
     private static let agyFillerTokens: Set<String> = [
         "model", "models", "high", "medium", "low", "minimal", "fast",
         "thinking", "preview", "latest", "and", "the", "for", "with",

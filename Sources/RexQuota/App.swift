@@ -397,6 +397,14 @@ struct ProviderRow: View {
                     Spacer(minLength: 0)
                     Text(freshLabel).foregroundStyle(state == "STALE" ? Color.orange : palette.secondary)
                 }.font(.system(size: 9)).foregroundStyle(palette.secondary)
+                if let third = provider.agyThirdPartyWeekly {
+                    HStack(spacing: 5) {
+                        Text("Claude/GPT 本周剩余")
+                        Spacer(minLength: 0)
+                        Text(QuotaFormatting.percent(third.usableRemaining(at: now))).monospacedDigit()
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.ink)
+                    }.font(.system(size: 10, weight: .medium)).foregroundStyle(palette.secondary)
+                }
             } else if let window = provider.primary, let remaining = window.usableRemaining(at: now) {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
