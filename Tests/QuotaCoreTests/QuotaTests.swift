@@ -604,6 +604,67 @@ struct QuotaTests {
         try expect(ledger.ready(at: now).contains("agy"), "switch schedules a fresh read")
     }
 
+    func testAgySharedSnapshotAndRotationSummary() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rex-quota-p2-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let env: [String: String] = [
+            "CLHUB_AGY_PREFERRED_FILE": dir.appendingPathComponent("preferred_account").path,
+            "CLHUB_AGY_SNAPSHOT_FILE": dir.appendingPathComponent("usage-snapshot.json").path,
+            "CLHUB_AGY_META_FILE": dir.appendingPathComponent("agy_accounts_meta.json").path,
+            "CLHUB_AGY_ROTATION_RULES_FILE": dir.appendingPathComponent("rotation-rules.json").path,
+            "CLHUB_AGY_ROTATION_AUDIT_FILE": dir.appendingPathComponent("rotation-audit.json").path
+        ]
+
+        // 1. Metadata read
+        let metaJSON = #"{"version":1,"accounts":{"default":{"note":"主号","disabled":false},"account2":{"note":"备用号","disabled":false},"account3":{"note":"暂停","disabled":true}}}"#
+        try Data(metaJSON.utf8).write(to: URL(fileURLWithPath: env["CLHUB_AGY_META_FILE"]!))
+        let meta = AntigravitySharedState.readAccountMeta(environment: env)
+        try expect(meta["account2"]?.note == "备用号" && meta["account3"]?.disabled == true, "account metadata decoded")
+
+        // 2. Unified snapshot write (schema_version=1, 0600 permissions, buckets compatible with clhub)
+        let accounts: [AgyAccountSnapshot] = [
+            AgyAccountSnapshot(id: "default", status: "LIVE", source: "Antigravity CLI", observedAt: now.timeIntervalSince1970, windows: [
+                QuotaWindow(id: "agy:0:0", label: "Gemini · 5 小时", remainingPercent: 12, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 3600, rawPeriod: "5h", bucketID: "gemini-5h", groupName: "Gemini"),
+                QuotaWindow(id: "agy:0:1", label: "Gemini · 本周", remainingPercent: 48, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86400, rawPeriod: "weekly", bucketID: "gemini-weekly", groupName: "Gemini")
+            ], isActive: true, labelNote: "主号", disabled: false),
+            AgyAccountSnapshot(id: "account2", status: "LIVE", source: "Antigravity CLI", observedAt: now.timeIntervalSince1970, windows: [
+                QuotaWindow(id: "agy:0:0", label: "Gemini · 5 小时", remainingPercent: 86, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 3600, rawPeriod: "5h", bucketID: "gemini-5h", groupName: "Gemini"),
+                QuotaWindow(id: "agy:0:1", label: "Gemini · 本周", remainingPercent: 92, windowMinutes: 10080, resetsAt: now.timeIntervalSince1970 + 86400, rawPeriod: "weekly", bucketID: "gemini-weekly", groupName: "Gemini")
+            ], isActive: false, labelNote: "备用号", disabled: false),
+            AgyAccountSnapshot(id: "account3", status: "LIVE", source: "Antigravity CLI", observedAt: now.timeIntervalSince1970, windows: [
+                QuotaWindow(id: "agy:0:0", label: "Gemini · 5 小时", remainingPercent: 99, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 3600, rawPeriod: "5h", bucketID: "gemini-5h", groupName: "Gemini")
+            ], isActive: false, labelNote: "暂停", disabled: true)
+        ]
+        AntigravitySharedState.writeUnifiedSnapshot(accounts: accounts, preferred: "default", now: now, environment: env)
+        let snapURL = URL(fileURLWithPath: env["CLHUB_AGY_SNAPSHOT_FILE"]!)
+        let attrs = try FileManager.default.attributesOfItem(atPath: snapURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        try expect(perms == 0o600, "usage-snapshot.json must be mode 0600")
+        let snapObj = try JSONSerialization.jsonObject(with: Data(contentsOf: snapURL)) as? [String: Any]
+        try expect((snapObj?["schema_version"] as? Int) == 1 && (snapObj?["preferred"] as? String) == "default", "snapshot header matches clhub schema")
+        let accsObj = snapObj?["accounts"] as? [String: Any]
+        let acc2Obj = accsObj?["account2"] as? [String: Any]
+        try expect((acc2Obj?["gemini_5h_pct"] as? Int) == 86 && (acc2Obj?["note"] as? String) == "备用号", "snapshot account fields match clhub schema")
+
+        // 3. Rotation summary recommends account2 (skipping disabled account3) + reads last audit swap
+        let rulesJSON = #"{"schema_version":1,"rules":[{"id":"gemini-low-watermark","enabled":true,"group":"gemini","window":"any","trigger_remaining_lte":15,"target_remaining_gte":25,"selector":"fullest","mode":"confirm","guards":{"min_margin_pct":10}}]}"#
+        let auditJSON = #"{"schema_version":1,"entries":[{"timestamp":1700000000,"rule_id":"gemini-low-watermark","from_account":"account2","to_account":"default","outcome":"swapped"}]}"#
+        try Data(rulesJSON.utf8).write(to: URL(fileURLWithPath: env["CLHUB_AGY_ROTATION_RULES_FILE"]!))
+        try Data(auditJSON.utf8).write(to: URL(fileURLWithPath: env["CLHUB_AGY_ROTATION_AUDIT_FILE"]!))
+
+        let rot = AntigravitySharedState.readRotationSummary(accounts: accounts, activeID: "default", now: now, environment: env)
+        try expect(rot?.mode == "confirm" && rot?.thresholdPct == 15, "rotation rule mode and threshold parsed")
+        try expect(rot?.suggestedTarget == "account2", "rotation skips disabled account3 and suggests account2")
+        try expect(rot?.lastSwapText?.contains("account2 → default") == true, "last swap audit formatted")
+
+        // 4. Switching preferred account also updates usage-snapshot.json preferred field
+        try AntigravityAccountControl.setPreferredAccount("account2", environment: env)
+        let updatedObj = try JSONSerialization.jsonObject(with: Data(contentsOf: snapURL)) as? [String: Any]
+        try expect((updatedObj?["preferred"] as? String) == "account2", "setPreferredAccount keeps snapshot preferred in sync")
+    }
+
     static func main() async throws {
         let checks = QuotaTests()
         let arguments = CommandLine.arguments
@@ -662,6 +723,7 @@ struct QuotaTests {
         try checks.testAgyMultiAccountSnapshotCodable()
         try checks.testAgyUntouchedGroupStaysVisible()
         try checks.testAgyPreferredAccountIsShown()
-        print("26 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account, untouched groups, preferred account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
+        try checks.testAgySharedSnapshotAndRotationSummary()
+        print("27 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account/shared-snapshot/rotation, untouched groups, preferred account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
     }
 }

@@ -60,6 +60,280 @@ public enum AntigravityAccountControl {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try Data((id + "\n").utf8).write(to: url, options: .atomic)
+        AntigravitySharedState.updateSnapshotPreferred(id, environment: environment)
+    }
+}
+
+public struct AgyAccountMeta: Codable, Sendable, Equatable {
+    public var note: String
+    public var disabled: Bool
+    public init(note: String = "", disabled: Bool = false) {
+        self.note = note; self.disabled = disabled
+    }
+}
+
+public struct AgyRotationSummary: Codable, Sendable, Equatable {
+    public var mode: String
+    public var thresholdPct: Int
+    public var suggestedTarget: String?
+    public var suggestedReason: String?
+    public var lastSwapText: String?
+    public init(mode: String = "confirm", thresholdPct: Int = 15, suggestedTarget: String? = nil,
+                suggestedReason: String? = nil, lastSwapText: String? = nil) {
+        self.mode = mode; self.thresholdPct = thresholdPct
+        self.suggestedTarget = suggestedTarget; self.suggestedReason = suggestedReason
+        self.lastSwapText = lastSwapText
+    }
+}
+
+/// Interop with claude-provider-hub (`clhub`) shared AGY state under `~/.claude-agy/`.
+/// Strictly reads/writes non-secret JSON snapshots, rules, metadata, and audit trails (mode 0600).
+public enum AntigravitySharedState {
+    private static func stateDir(environment: [String: String]) -> URL {
+        if let stateFile = environment["CLHUB_AGY_STATE_FILE"], !stateFile.isEmpty {
+            return URL(fileURLWithPath: stateFile).deletingLastPathComponent()
+        }
+        let home = environment["HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.homeDirectoryForCurrentUser
+        return home.appendingPathComponent(".claude-agy", isDirectory: true)
+    }
+
+    public static func snapshotURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = environment["CLHUB_AGY_SNAPSHOT_FILE"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        return stateDir(environment: environment).appendingPathComponent("usage-snapshot.json")
+    }
+
+    public static func metaURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = environment["CLHUB_AGY_META_FILE"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        return stateDir(environment: environment).appendingPathComponent("agy_accounts_meta.json")
+    }
+
+    public static func rulesURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = environment["CLHUB_AGY_ROTATION_RULES_FILE"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        return stateDir(environment: environment).appendingPathComponent("rotation-rules.json")
+    }
+
+    public static func auditURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = environment["CLHUB_AGY_ROTATION_AUDIT_FILE"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        return stateDir(environment: environment).appendingPathComponent("rotation-audit.json")
+    }
+
+    public static func readAccountMeta(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: AgyAccountMeta] {
+        guard let data = try? Data(contentsOf: metaURL(environment: environment)),
+              let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawAccounts = doc["accounts"] as? [String: Any] else { return [:] }
+        var out: [String: AgyAccountMeta] = [:]
+        for (aid, raw) in rawAccounts {
+            guard let entry = raw as? [String: Any] else { continue }
+            let note = (entry["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let disabled = (entry["disabled"] as? Bool) ?? false
+            out[aid] = AgyAccountMeta(note: note, disabled: disabled)
+        }
+        return out
+    }
+
+    public static func writeUnifiedSnapshot(
+        accounts: [AgyAccountSnapshot],
+        preferred: String,
+        now: Date = Date(),
+        ttlSecs: Int = 300,
+        source: String = "rex-quota",
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let url = snapshotURL(environment: environment)
+        let dir = url.deletingLastPathComponent()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        var accMap: [String: Any] = [:]
+        for acct in accounts {
+            var buckets: [String: Any] = [:]
+            for w in acct.windows {
+                guard let bid = w.bucketID, !bid.isEmpty else { continue }
+                var b: [String: Any] = [
+                    "id": bid,
+                    "group": w.groupName ?? "",
+                    "window": w.rawPeriod ?? "",
+                    "remaining_fraction": (w.remainingPercent ?? 0) / 100.0,
+                    "disabled": w.disabled ?? false,
+                    "description": ""
+                ]
+                if let reset = w.resetsAt {
+                    b["reset_time"] = iso.string(from: Date(timeIntervalSince1970: reset))
+                    b["reset_epoch"] = reset
+                }
+                buckets[bid] = b
+            }
+            func bucketPct(_ key: String) -> Int? {
+                guard let w = acct.windows.first(where: { $0.bucketID == key }),
+                      w.disabled != true, let pct = w.remainingPercent, pct.isFinite else { return nil }
+                return max(0, min(100, Int(pct.rounded())))
+            }
+            let status: String
+            if acct.status == "LIVE" || !buckets.isEmpty { status = "ok" }
+            else if acct.status == "NEEDS_AUTH" { status = "error" }
+            else { status = "unavailable" }
+
+            var summaryParts: [String] = []
+            for (k, lbl) in [("gemini-5h", "gem5h"), ("gemini-weekly", "gemWk"), ("3p-5h", "3p5h"), ("3p-weekly", "3pWk")] {
+                if let w = acct.windows.first(where: { $0.bucketID == k }) {
+                    if w.disabled == true { summaryParts.append("\(lbl)=disabled") }
+                    else if let p = bucketPct(k) { summaryParts.append("\(lbl)=\(p)%") }
+                }
+            }
+            var entry: [String: Any] = [
+                "id": acct.id,
+                "preferred": acct.id == preferred,
+                "disabled": acct.disabled ?? false,
+                "note": acct.labelNote ?? "",
+                "status": status,
+                "fetched_at": Int((acct.observedAt ?? now.timeIntervalSince1970)),
+                "ttl_secs": ttlSecs,
+                "buckets": buckets,
+                "cooldowns": acct.coolingModels ?? [:]
+            ]
+            if !summaryParts.isEmpty { entry["summary"] = summaryParts.joined(separator: " ") }
+            if let p = bucketPct("gemini-5h") { entry["gemini_5h_pct"] = p }
+            if let p = bucketPct("gemini-weekly") { entry["gemini_weekly_pct"] = p }
+            if let p = bucketPct("3p-5h") { entry["3p_5h_pct"] = p }
+            if let p = bucketPct("3p-weekly") { entry["3p_weekly_pct"] = p }
+            accMap[acct.id] = entry
+        }
+
+        let doc: [String: Any] = [
+            "schema_version": 1,
+            "written_at": Int(now.timeIntervalSince1970),
+            "ttl_secs": ttlSecs,
+            "source": source,
+            "preferred": preferred,
+            "accounts": accMap
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]) else { return }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {}
+    }
+
+    public static func updateSnapshotPreferred(_ preferred: String, environment: [String: String] = ProcessInfo.processInfo.environment) {
+        let url = snapshotURL(environment: environment)
+        guard let data = try? Data(contentsOf: url),
+              var doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        doc["preferred"] = preferred
+        if var accounts = doc["accounts"] as? [String: Any] {
+            for (aid, raw) in accounts {
+                if var entry = raw as? [String: Any] {
+                    entry["preferred"] = (aid == preferred)
+                    accounts[aid] = entry
+                }
+            }
+            doc["accounts"] = accounts
+        }
+        if let updated = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]) {
+            try? updated.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+
+    public static func readRotationSummary(
+        accounts: [AgyAccountSnapshot],
+        activeID: String,
+        now: Date = Date(),
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> AgyRotationSummary? {
+        guard let rulesData = try? Data(contentsOf: rulesURL(environment: environment)),
+              let rulesDoc = try? JSONSerialization.jsonObject(with: rulesData) as? [String: Any],
+              let rawRules = rulesDoc["rules"] as? [[String: Any]] else { return nil }
+        guard let rule = rawRules.first(where: { ($0["enabled"] as? Bool) ?? true }) else { return nil }
+
+        let mode = (rule["mode"] as? String) ?? "confirm"
+        let group = (rule["group"] as? String) ?? "gemini"
+        let window = (rule["window"] as? String) ?? "any"
+        let trigLTE = (rule["trigger_remaining_lte"] as? Int) ?? 15
+        let targetGTE = (rule["target_remaining_gte"] as? Int) ?? 25
+        let guards = rule["guards"] as? [String: Any]
+        let minMargin = (guards?["min_margin_pct"] as? Int) ?? 10
+
+        func minPct(_ acct: AgyAccountSnapshot) -> Int? {
+            let groups = group == "any" ? ["gemini", "3p"] : [group]
+            let windows = window == "any" ? ["5h", "weekly"] : [window]
+            var vals: [Int] = []
+            for g in groups {
+                for w in windows {
+                    let bid = "\(g)-\(w)"
+                    if let row = acct.windows.first(where: { $0.bucketID == bid }),
+                       let pct = row.usableRemaining(at: now) {
+                        vals.append(max(0, min(100, Int(pct.rounded()))))
+                    }
+                }
+            }
+            return vals.min()
+        }
+
+        func groupCooling(_ acct: AgyAccountSnapshot) -> Bool {
+            let nowEpoch = now.timeIntervalSince1970
+            for (mid, resetAt) in acct.coolingModels ?? [:] where resetAt > nowEpoch {
+                let low = mid.lowercased()
+                let is3p = low.hasPrefix("claude-") || low.hasPrefix("gpt-")
+                if group == "any" || (group == "3p" && is3p) || (group == "gemini" && !is3p) { return true }
+            }
+            return false
+        }
+
+        var suggestedTarget: String?
+        var suggestedReason: String?
+        if let active = accounts.first(where: { $0.id == activeID }) {
+            let activeRem = minPct(active)
+            let activeCool = groupCooling(active)
+            let triggered = activeCool || (activeRem.map { $0 <= trigLTE } ?? false)
+            if triggered {
+                let candidates = accounts.compactMap { cand -> (Int, String)? in
+                    guard cand.id != activeID, cand.disabled != true, cand.status == "LIVE", !groupCooling(cand),
+                          let crem = minPct(cand), crem >= targetGTE else { return nil }
+                    if !activeCool, let arem = activeRem, (crem - arem) < minMargin { return nil }
+                    return (crem, cand.id)
+                }.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1 < $1.1 }
+                if let best = candidates.first {
+                    suggestedTarget = best.1
+                    if activeCool {
+                        suggestedReason = "\(activeID) 冷却中，建议切到 \(best.1)（剩余 \(best.0)%）"
+                    } else {
+                        suggestedReason = "\(activeID) 剩余 \(activeRem ?? 0)% ≤ \(trigLTE)%，建议切到 \(best.1)（\(best.0)%）"
+                    }
+                }
+            }
+        }
+
+        var lastSwapText: String?
+        if let auditData = try? Data(contentsOf: auditURL(environment: environment)),
+           let auditDoc = try? JSONSerialization.jsonObject(with: auditData) as? [String: Any],
+           let entries = auditDoc["entries"] as? [[String: Any]],
+           let lastSwap = entries.last(where: { ($0["outcome"] as? String) == "swapped" }),
+           let fromAcc = lastSwap["from_account"] as? String,
+           let toAcc = lastSwap["to_account"] as? String {
+            if let ts = lastSwap["timestamp"] as? Double {
+                let dt = Date(timeIntervalSince1970: ts).formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+                lastSwapText = "最近切换：\(fromAcc) → \(toAcc)（\(dt)）"
+            } else {
+                lastSwapText = "最近切换：\(fromAcc) → \(toAcc)"
+            }
+        }
+
+        return AgyRotationSummary(
+            mode: mode,
+            thresholdPct: trigLTE,
+            suggestedTarget: suggestedTarget,
+            suggestedReason: suggestedReason,
+            lastSwapText: lastSwapText
+        )
     }
 }
 
@@ -77,12 +351,16 @@ public struct AgyAccountSnapshot: Codable, Identifiable, Sendable, Equatable {
     /// Model id -> cooldown end recorded by the bridge. A cooldown is per model, never
     /// for the whole account: the bridge only skips this account for those models.
     public var coolingModels: [String: Double]?
+    public var labelNote: String?
+    public var disabled: Bool?
     public init(id: String, status: String, source: String, observedAt: Double? = nil, note: String = "",
                 windows: [QuotaWindow] = [], agyModel: String? = nil, agyIssues: [String]? = nil,
-                cooldownUntil: Double? = nil, isActive: Bool = false, coolingModels: [String: Double]? = nil) {
+                cooldownUntil: Double? = nil, isActive: Bool = false, coolingModels: [String: Double]? = nil,
+                labelNote: String? = nil, disabled: Bool? = nil) {
         self.id = id; self.status = status; self.source = source; self.observedAt = observedAt
         self.note = note; self.windows = windows; self.agyModel = agyModel; self.agyIssues = agyIssues
         self.cooldownUntil = cooldownUntil; self.isActive = isActive; self.coolingModels = coolingModels
+        self.labelNote = labelNote; self.disabled = disabled
     }
 }
 
@@ -131,6 +409,7 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var agyAccounts: [AgyAccountSnapshot]?
     public var agyActiveAccount: String?
     public var agyFailoverNote: String?
+    public var agyRotation: AgyRotationSummary?
     public var inferredAgyGroup: String?
     var inferredAgyUntil: Double?
     public var agySummary: String {
@@ -394,6 +673,7 @@ public struct RefreshLedger: Sendable {
         next.agyActiveAccount = accountID
         let cooling = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0.coolingModels ?? [:]) })
         next.agyFailoverNote = AgyAccountRouting.note(active: accountID, ordered: order, cooling: cooling, at: now.timeIntervalSince1970)
+        next.agyRotation = AntigravitySharedState.readRotationSummary(accounts: accounts, activeID: accountID, now: now)
         next.updateAntigravityModel(agyModel)
         providers[index] = next
         agyObservationModel = nil

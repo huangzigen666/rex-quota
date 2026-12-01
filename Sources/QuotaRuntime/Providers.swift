@@ -204,6 +204,7 @@ public struct ProviderClient: Sendable {
                     accounts.insert(picked, at: 0)
                 }
                 let cooldowns = readAgyCooldowns(environment: environment)
+                let accountMeta = AntigravitySharedState.readAccountMeta(environment: environment)
                 let now = Date()
                 let nowEpoch = now.timeIntervalSince1970
                 // Same rule as the bridge: the preferred account serves every model except the
@@ -223,6 +224,18 @@ public struct ProviderClient: Sendable {
                     if !own.isEmpty {
                         snap.agyFailoverNote = "\(own.keys.sorted().joined(separator: "、")) 冷却中，最早约 \(AgyAccountRouting.format(own.values.min()! - nowEpoch)) 后恢复"
                     }
+                    let meta = accountMeta["default"]
+                    let singleItem = AgyAccountSnapshot(
+                        id: "default", status: snap.status, source: snap.source,
+                        observedAt: snap.observedAt, note: snap.note, windows: snap.windows,
+                        agyModel: snap.agyModel, agyIssues: snap.agyIssues,
+                        cooldownUntil: modelCooldown("default"), isActive: true,
+                        coolingModels: own.isEmpty ? nil : own,
+                        labelNote: meta?.note.isEmpty == false ? meta?.note : nil,
+                        disabled: meta?.disabled
+                    )
+                    AntigravitySharedState.writeUnifiedSnapshot(accounts: [singleItem], preferred: "default", now: now, environment: environment)
+                    snap.agyRotation = AntigravitySharedState.readRotationSummary(accounts: [singleItem], activeID: "default", now: now, environment: environment)
                     return snap
                 }
 
@@ -234,6 +247,8 @@ public struct ProviderClient: Sendable {
                     let isActive = account.id == activeID
                     let cd = modelCooldown(account.id)
                     let cooling = (cooldowns[account.id] ?? [:]).filter { $0.value > nowEpoch }
+                    let meta = accountMeta[account.id]
+                    let labelNote = meta?.note.isEmpty == false ? meta?.note : nil
                     do {
                         let raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: accEnv, timeout: 40)
                         let parsed = try QuotaParsing.agyCommand(raw, currentModel: currentModel)
@@ -241,7 +256,8 @@ public struct ProviderClient: Sendable {
                             id: account.id, status: parsed.status, source: parsed.source,
                             observedAt: parsed.observedAt, note: parsed.note, windows: parsed.windows,
                             agyModel: parsed.agyModel, agyIssues: parsed.agyIssues,
-                            cooldownUntil: cd, isActive: isActive, coolingModels: cooling.isEmpty ? nil : cooling
+                            cooldownUntil: cd, isActive: isActive, coolingModels: cooling.isEmpty ? nil : cooling,
+                            labelNote: labelNote, disabled: meta?.disabled
                         )
                         accountSnapshots.append(item)
                         if isActive { primarySnapshot = parsed }
@@ -251,10 +267,13 @@ public struct ProviderClient: Sendable {
                             id: account.id, status: reason == .needsAuth ? "NEEDS_AUTH" : "ERROR",
                             source: "Antigravity CLI /usage · 只读命令", observedAt: nowEpoch,
                             note: reason.note, agyModel: currentModel, cooldownUntil: cd, isActive: isActive,
-                            coolingModels: cooling.isEmpty ? nil : cooling
+                            coolingModels: cooling.isEmpty ? nil : cooling,
+                            labelNote: labelNote, disabled: meta?.disabled
                         ))
                     }
                 }
+
+                AntigravitySharedState.writeUnifiedSnapshot(accounts: accountSnapshots, preferred: activeID, now: now, environment: environment)
 
                 var result = primarySnapshot
                     ?? accountSnapshots.first(where: { $0.status == "LIVE" }).map {
@@ -266,6 +285,7 @@ public struct ProviderClient: Sendable {
                 result.agyAccounts = accountSnapshots
                 result.agyActiveAccount = activeID
                 result.agyFailoverNote = AgyAccountRouting.note(active: activeID, ordered: order, cooling: cooldowns, at: nowEpoch)
+                result.agyRotation = AntigravitySharedState.readRotationSummary(accounts: accountSnapshots, activeID: activeID, now: now, environment: environment)
                 return result
             case "deepseek":
                 return await readDeepSeek().snapshot

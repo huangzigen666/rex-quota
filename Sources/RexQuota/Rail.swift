@@ -249,15 +249,54 @@ struct RailDetails: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     let currentID = selectedAgyAccountID ?? provider.agyActiveAccount ?? accounts.first?.id
-                    HStack(spacing: 6) {
-                        ForEach(accounts) { acct in
-                            agyAccountChip(acct, currentID: currentID)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(accounts) { acct in
+                                agyAccountChip(acct, currentID: currentID)
+                            }
                         }
+                    }
+                    if let rot = provider.agyRotation {
+                        if let target = rot.suggestedTarget, let reason = rot.suggestedReason {
+                            HStack(spacing: 8) {
+                                Text(reason)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(palette.low)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                Button {
+                                    selectedAgyAccountID = target
+                                    do {
+                                        if let keyStore { try keyStore.preferAgyAccount(target) }
+                                        else { try AntigravityAccountControl.setPreferredAccount(target) }
+                                        agySwitchMessage = "已按轮换建议切至 \(target)（clagy 与 agy-run auto 同步生效）"
+                                    } catch {
+                                        agySwitchMessage = "切换失败：\(error.localizedDescription)"
+                                    }
+                                } label: {
+                                    Text("切到 \(target)")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(palette.ink)
+                                        .padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(palette.accent.opacity(0.16), in: Capsule())
+                                        .overlay(Capsule().stroke(palette.accent.opacity(0.45), lineWidth: 1))
+                                }.buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 7)
+                            .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        let modeLabel = rot.mode == "auto" ? "全自动" : "提醒确认"
+                        let footer = "轮换规则：≤ \(rot.thresholdPct)% \(modeLabel)" + (rot.lastSwapText.map { " · " + $0 } ?? "")
+                        Text(footer)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let msg = agySwitchMessage {
                         Text(msg)
                             .font(.system(size: 10))
                             .foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -419,29 +458,35 @@ struct RailDetails: View {
     @ViewBuilder
     private func agyAccountChip(_ acct: AgyAccountSnapshot, currentID: String?) -> some View {
         let isSelected = acct.id == currentID
+        let isDisabled = acct.disabled == true
         let cooling = (acct.coolingModels ?? [:]).filter { $0.value > now.timeIntervalSince1970 }
         let isCooling = (acct.cooldownUntil ?? 0) > now.timeIntervalSince1970
-        let dotColor: Color = acct.isActive ? .green : (isCooling ? palette.low : palette.secondary.opacity(0.45))
+        let dotColor: Color = isDisabled ? palette.secondary.opacity(0.25) : (acct.isActive ? .green : (isCooling ? palette.low : palette.secondary.opacity(0.45)))
+        let chipTitle: String = {
+            if let lbl = acct.labelNote, !lbl.isEmpty { return "\(acct.id) · \(lbl)" }
+            return isDisabled ? "\(acct.id) (停用)" : acct.id
+        }()
         Button {
             selectedAgyAccountID = acct.id
             do {
                 if let keyStore { try keyStore.preferAgyAccount(acct.id) }
                 else { try AntigravityAccountControl.setPreferredAccount(acct.id) }
-                agySwitchMessage = "已切换优先账号为 \(acct.id)（下条请求生效）"
+                agySwitchMessage = "已切换优先账号为 \(acct.id)（clagy 与 agy-run auto 同步生效）"
             } catch {
                 agySwitchMessage = "切换失败：\(error.localizedDescription)"
             }
         } label: {
             HStack(spacing: 4) {
                 Circle().fill(dotColor).frame(width: 5, height: 5)
-                Text(acct.id).font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                Text(chipTitle).font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 9).padding(.vertical, 4)
-            .foregroundStyle(isSelected ? palette.ink : palette.secondary)
+            .foregroundStyle(isDisabled ? palette.secondary.opacity(0.6) : (isSelected ? palette.ink : palette.secondary))
             .background(isSelected ? palette.accent.opacity(0.14) : palette.inset, in: Capsule())
             .overlay(Capsule().stroke(isSelected ? palette.accent.opacity(0.42) : palette.border, lineWidth: 1))
         }.buttonStyle(.plain)
-            .help(cooling.isEmpty ? "\(acct.id)：没有模型在冷却" : "\(acct.id) 冷却中的模型：" + cooling.keys.sorted().joined(separator: "、"))
+            .help(cooling.isEmpty ? "\(chipTitle)：没有模型在冷却" : "\(chipTitle) 冷却中的模型：" + cooling.keys.sorted().joined(separator: "、"))
     }
 
     private func openTopUp() {
