@@ -42,7 +42,7 @@ struct AppSettings: View {
                     }
                     HStack(spacing: 10) {
                         if updates.pending != nil {
-                            Button("退出并安装") { updates.requestInstallNow() }.buttonStyle(.borderedProminent).tint(palette.accent)
+                            Button("立即重启安装") { updates.requestInstallNow() }.buttonStyle(.borderedProminent).tint(palette.accent)
                         }
                         if updates.phase == .failed || updates.phase == .available {
                             Button("打开下载页") { updates.openDownloadPage() }

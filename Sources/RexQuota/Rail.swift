@@ -569,7 +569,9 @@ struct QuotaRail: View {
     // record the behind-window glass; the live app still uses DesktopGlass.
     var previewSolid = false
     @State private var showOptions = false
+    @ObservedObject private var updates = UpdateController.shared
     private var palette: Palette { Palette(dark: dark) }
+    private var hasPendingUpdate: Bool { !demo && !previewSolid && updates.pending != nil }
     // Only a failed read raises the aggregate state; a bucket that is merely due for its next read keeps its value.
     private var hasRefreshIssue: Bool { snapshot.providers.contains { $0.refreshIssue != nil } }
     var body: some View {
@@ -589,8 +591,15 @@ struct QuotaRail: View {
                     else { Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium)).frame(width: 24, height: 24) }
                 }.buttonStyle(.plain).disabled(busy).help(message ?? "刷新额度")
                 Button { showOptions.toggle() } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).frame(width: 24, height: 24)
-                }.buttonStyle(.plain).help("外观与显示")
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).frame(width: 24, height: 24)
+                        if hasPendingUpdate {
+                            Circle().fill(palette.accent).frame(width: 5.5, height: 5.5)
+                                .overlay(Circle().stroke(palette.background, lineWidth: 1.5))
+                                .offset(x: -1, y: 2)
+                        }
+                    }
+                }.buttonStyle(.plain).help(updates.pending.map { "外观与显示 · 发现新版本 v\($0.manifest.version) 可升级" } ?? "外观与显示")
                     .popover(isPresented: $showOptions, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
                         RailOptions(palette: palette, demo: demo,
                             toggleMode: { showOptions = false; toggleMode?() },
@@ -626,12 +635,54 @@ struct RailOptions: View {
     var toggleTheme: () -> Void
     var pin: () -> Void
     var connections: () -> Void
+    @ObservedObject private var updates = UpdateController.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if let pending = updates.pending {
+                Button(action: { updates.requestInstallNow() }) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle.fill").font(.system(size: 13)).foregroundStyle(palette.accent)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("升级到 v\(pending.manifest.version)").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.ink)
+                            Text("点击立即重启安装").font(.system(size: 9.5)).foregroundStyle(palette.secondary)
+                        }
+                        Spacer()
+                    }.padding(.vertical, 8).padding(.horizontal, 8)
+                        .background(palette.accent.opacity(palette.dark ? 0.16 : 0.10), in: RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 4)
+            }
             option(demo ? "查看真实数据" : "设计预览", icon: "circle.lefthalf.filled", action: toggleMode)
             option("外观 · 系统／浅色／深色", icon: "moon", action: toggleTheme)
             option("固定到桌面", icon: "pin", action: pin)
             option("设置", icon: "gearshape", action: connections)
+            if updates.pending == nil {
+                let busy = updates.phase == .checking || updates.phase == .downloading
+                Button(action: { Task { await updates.check(manual: true) } }) {
+                    HStack(spacing: 10) {
+                        Image(systemName: busy ? "arrow.triangle.2.circlepath" : "arrow.down.circle")
+                            .frame(width: 16).foregroundStyle(palette.secondary)
+                        Text(updates.phase == .downloading ? "正在下载新版本…" : busy ? "正在检查更新…" : "检查更新").font(.system(size: 12, weight: .medium))
+                        Spacer()
+                    }.padding(.vertical, 8).padding(.horizontal, 6).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(busy)
+                if !updates.detail.isEmpty && updates.phase != .idle && !busy {
+                    HStack(spacing: 6) {
+                        Text(updates.detail)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(updates.phase == .failed ? palette.low : palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if updates.phase == .failed {
+                            Spacer(minLength: 4)
+                            Button("下载页") { updates.openDownloadPage() }
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(palette.accent)
+                                .buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 6).padding(.bottom, 2)
+                }
+            }
             Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 5)
             option("隐藏竖条", icon: "eye.slash", action: { PanelController.shared.hide() })
             option("退出余量", icon: "power", action: { AppDelegate.requestUserTermination() })

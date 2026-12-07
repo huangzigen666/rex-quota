@@ -4,8 +4,8 @@
 set -euo pipefail
 
 main() {
-  local version="0.5.12"
-  local sha256="05246e9097d1e692bef2e888a5d0353139e7699d8b3998485ed6f860bdebfa2a"
+  local version="0.5.13"
+  local sha256="e17f02a662cd6a8cc135d3aae32f2b27b05a5ca13e02aed478bd7d2214389617"
   local url="https://www.huanghao.ink/downloads/AI-Quota-Monitor-v${version}-macos-universal.zip"
   local app_name="余量 AI Quota Monitor"
   local legacy_name="余量"
@@ -18,6 +18,7 @@ main() {
   local expected_version="$version"
   local version_override=""
   local wait_pid=""
+  local relaunch=0
   local work_dir="" stage_dir="" destination="" legacy_destination="" lock_dir="" backup_moved=0 legacy_moved=0 installed=0
 
   fail() { printf '安装失败：%s\n' "$*" >&2; exit 1; }
@@ -61,6 +62,8 @@ main() {
       --wait-pid)
         [[ $# -ge 2 && -n "$2" ]] || fail "--wait-pid 后需要进程号。"
         wait_pid="$2"; shift 2 ;;
+      --relaunch)
+        relaunch=1; shift ;;
       --version) printf '%s\n' "${bundled_version:-$version}"; return ;;
       --help|-h)
         if [[ -n "$bundled_version" ]]; then
@@ -210,6 +213,9 @@ main() {
   installed=1
   printf '已安装余量 AI Quota Monitor v%s：%s\n' "$expected_version" "$destination"
   if [[ "$legacy_moved" == 1 ]]; then printf '已迁移旧版「%s.app」到新名称。\n' "$legacy_name"; fi
+  if [[ "$relaunch" == 1 ]]; then
+    open "$destination" >/dev/null 2>&1 || true
+  fi
   printf '打开方式：open "%s"\n' "$destination"
   printf '当前版本未做 Apple 公证；若系统拦截，请在 Finder 中右键 App →「打开」。\n'
   exit 0

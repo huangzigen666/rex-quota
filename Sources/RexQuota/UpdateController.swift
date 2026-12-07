@@ -9,7 +9,7 @@ import Security
 final class UpdateController: ObservableObject {
     static let shared = UpdateController()
     static let defaultFeed = URL(string: "https://www.huanghao.ink/downloads/ai-quota-monitor/latest.json")!
-    static let downloadPage = URL(string: "https://www.huanghao.ink/tools/")!
+    static let downloadPage = URL(string: "https://www.huanghao.ink/tools/quota/")!
 
     enum Phase: Equatable {
         case idle, checking, upToDate, available, downloading, ready, installing, failed
@@ -113,7 +113,7 @@ final class UpdateController: ObservableObject {
                 phase = .upToDate; detail = "已是最新版本"; return
             }
             if let pending, pending.manifest.build == manifest.build, pendingFilesExist(pending) {
-                phase = .ready; detail = "v\(manifest.version) 已下载，退出后安装"; return
+                phase = .ready; detail = "v\(manifest.version) 已下载，可立即重启安装"; return
             }
             if automaticUpdates || manual {
                 try await download(manifest)
@@ -187,7 +187,7 @@ final class UpdateController: ObservableObject {
         try data.write(to: pendingURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pendingURL.path)
         pending = value
-        phase = .ready; detail = "v\(manifest.version) 已下载，退出后安装"
+        phase = .ready; detail = "v\(manifest.version) 已下载，可立即重启安装"
     }
 
     func requestInstallNow() {
@@ -233,8 +233,12 @@ final class UpdateController: ObservableObject {
             handle.seekToEndOfFile()
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/bash")
-            process.arguments = [helper.path, "--archive", pending.zipPath, "--sha256", pending.manifest.sha256,
+            var helperArgs = [helper.path, "--archive", pending.zipPath, "--sha256", pending.manifest.sha256,
                 "--expected-version", pending.manifest.version, "--dir", parent.path, "--wait-pid", String(getpid())]
+            if installRequested && !ProcessInfo.processInfo.arguments.contains("--verify-update-flow") {
+                helperArgs.append("--relaunch")
+            }
+            process.arguments = helperArgs
             var environment = ProcessInfo.processInfo.environment
             environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
             process.environment = environment
@@ -262,7 +266,7 @@ final class UpdateController: ObservableObject {
         }
         guard pendingFilesExist(value) else { return }
         pending = value
-        phase = .ready; detail = "v\(value.manifest.version) 已下载，退出后安装"
+        phase = .ready; detail = "v\(value.manifest.version) 已下载，可立即重启安装"
     }
 
     private func pendingFilesExist(_ value: PendingUpdate) -> Bool {
