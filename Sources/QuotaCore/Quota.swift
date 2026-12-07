@@ -152,6 +152,13 @@ public enum AntigravitySharedState {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime]
 
+        let existingAccounts: [String: [String: Any]] = {
+            guard let existingData = try? Data(contentsOf: url),
+                  let existingDoc = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any],
+                  let map = existingDoc["accounts"] as? [String: [String: Any]] else { return [:] }
+            return map
+        }()
+
         var accMap: [String: Any] = [:]
         for acct in accounts {
             var buckets: [String: Any] = [:]
@@ -170,6 +177,17 @@ public enum AntigravitySharedState {
                     b["reset_epoch"] = reset
                 }
                 buckets[bid] = b
+            }
+            // Do not overwrite previously cached buckets with an empty snapshot on a transient read failure.
+            if buckets.isEmpty && acct.status == "ERROR",
+               var preserved = existingAccounts[acct.id],
+               let prevBuckets = preserved["buckets"] as? [String: Any], !prevBuckets.isEmpty {
+                preserved["preferred"] = acct.id == preferred
+                preserved["disabled"] = acct.disabled ?? false
+                preserved["note"] = acct.labelNote ?? ""
+                preserved["cooldowns"] = acct.coolingModels ?? [:]
+                accMap[acct.id] = preserved
+                continue
             }
             func bucketPct(_ key: String) -> Int? {
                 guard let w = acct.windows.first(where: { $0.bucketID == key }),
@@ -721,12 +739,21 @@ public struct RefreshLedger: Sendable {
         } else {
             let count = min(6, (failures[incoming.id] ?? 0) + 1); failures[incoming.id] = count
             // Auth/input gaps don't disappear by hammering the server.
-            let delay = ["NEEDS_AUTH", "BLOCKED_INPUT", "UNSUPPORTED", "BLOCKED_PERMISSION"].contains(incoming.status)
-                ? 600.0 : min(600, 60 * pow(2, Double(count - 1)))
+            let isAuthOrConfigGap = ["NEEDS_AUTH", "BLOCKED_INPUT", "UNSUPPORTED", "BLOCKED_PERMISSION"].contains(incoming.status)
+            let maxBackoff: Double = incoming.id == "agy" ? 120.0 : 600.0
+            let delay = isAuthOrConfigGap ? 600.0 : min(maxBackoff, 60 * pow(2, Double(count - 1)))
             due[incoming.id] = now.timeIntervalSince1970 + delay
             if incoming.id == "agy" {
-                // No account identity: failure must not refill values from a previous observation.
-                providers[index] = incoming
+                let prev = providers[index]
+                let sameKnownAccount = prev.agyActiveAccount.map { !$0.isEmpty && $0 == incoming.agyActiveAccount } ?? false
+                let recentValid = (prev.status == "LIVE" || prev.status == "SNAPSHOT")
+                    && prev.observedAt.map { now.timeIntervalSince1970 - $0 <= 1800 } ?? false
+                if incoming.status == "ERROR", sameKnownAccount, recentValid {
+                    providers[index].refreshIssue = value.note.isEmpty ? "本次读取失败" : value.note
+                } else {
+                    // Unknown account, account switch, auth failure, or long outage: never keep old values.
+                    providers[index] = incoming
+                }
             } else if providers[index].observedAt != nil, providers[index].status == "LIVE" || providers[index].status == "SNAPSHOT" {
                 providers[index].refreshIssue = incoming.note.isEmpty ? "本次读取失败" : incoming.note
             } else { providers[index] = incoming }

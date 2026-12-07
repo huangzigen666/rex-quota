@@ -217,7 +217,15 @@ public struct ProviderClient: Sendable {
                 }
 
                 if accounts.count <= 1 {
-                    let raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: baseEnv, timeout: 40)
+                    let raw: Data
+                    do {
+                        raw = try await ChildCommand().run(executable: cli, arguments: ["--print", "/usage", "--output-format", "json", "--mode", "plan", "--sandbox", "--print-timeout", "30s", "--log-file", "/dev/null"], directory: directory, environment: baseEnv, timeout: 40)
+                    } catch {
+                        let reason = error as? QuotaFailure ?? (error is CancellationError ? .cancelled : .network)
+                        var failed = QuotaParsing.unavailable("agy", status: reason == .needsAuth ? "NEEDS_AUTH" : "ERROR", note: reason.note)
+                        if reason != .needsAuth { failed.agyActiveAccount = "default" }
+                        return failed
+                    }
                     var snap = try QuotaParsing.agyCommand(raw, currentModel: currentModel)
                     snap.agyActiveAccount = "default"
                     let own = (cooldowns["default"] ?? [:]).filter { $0.value > nowEpoch }

@@ -663,6 +663,68 @@ struct QuotaTests {
         try AntigravityAccountControl.setPreferredAccount("account2", environment: env)
         let updatedObj = try JSONSerialization.jsonObject(with: Data(contentsOf: snapURL)) as? [String: Any]
         try expect((updatedObj?["preferred"] as? String) == "account2", "setPreferredAccount keeps snapshot preferred in sync")
+
+        // 5. Transient ERROR read must not wipe existing valid buckets in usage-snapshot.json
+        let transientErrAccounts: [AgyAccountSnapshot] = [
+            AgyAccountSnapshot(id: "default", status: "ERROR", source: "Antigravity CLI", observedAt: now.timeIntervalSince1970 + 60, note: "502", windows: [], isActive: false, labelNote: "主号", disabled: false),
+            AgyAccountSnapshot(id: "account2", status: "ERROR", source: "Antigravity CLI", observedAt: now.timeIntervalSince1970 + 60, note: "502", windows: [], isActive: true, labelNote: "备用号", disabled: false)
+        ]
+        AntigravitySharedState.writeUnifiedSnapshot(accounts: transientErrAccounts, preferred: "account2", now: now.addingTimeInterval(60), environment: env)
+        let afterErrObj = try JSONSerialization.jsonObject(with: Data(contentsOf: snapURL)) as? [String: Any]
+        let afterErrAccs = afterErrObj?["accounts"] as? [String: Any]
+        let afterErrAcc2 = afterErrAccs?["account2"] as? [String: Any]
+        try expect((afterErrAcc2?["gemini_5h_pct"] as? Int) == 86, "transient ERROR preserves previously cached buckets in usage-snapshot.json")
+    }
+
+    func testAgySameAccountTransientFailureRetentionAndBackoff() throws {
+        var live = try QuotaParsing.agyCommand(Data(#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":"1970-01-01T02:00:00Z"},{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"1970-01-02T00:00:00Z"}]}]}}}"#.utf8), at: now)
+        live.agyActiveAccount = "default"
+        var ledger = RefreshLedger(providers: [live])
+        try expect(ledger.accept(live, at: now), "initial live AGY observation accepted")
+
+        // 1. Transient ERROR on same known account retains previous values + marks STALE, with backoff capped at 120s
+        var err1 = QuotaParsing.unavailable("agy", status: "ERROR", note: "上游 502")
+        err1.agyActiveAccount = "default"
+        let t1 = now.addingTimeInterval(60)
+        try expect(!ledger.accept(err1, at: t1), "first transient AGY failure rejected")
+        try expect(ledger.providers[0].windows.count == 2 && ledger.providers[0].refreshIssue == "上游 502", "same-account transient failure retains last valid rows")
+        try expect(ledger.providers[0].freshness(at: t1) == "STALE", "retained AGY failure renders STALE")
+        try expect(ledger.due["agy"] == t1.timeIntervalSince1970 + 60, "first AGY backoff is 60s")
+
+        let t2 = t1.addingTimeInterval(60)
+        _ = ledger.accept(err1, at: t2)
+        try expect(ledger.due["agy"] == t2.timeIntervalSince1970 + 120, "second AGY backoff is 120s")
+
+        let t3 = t2.addingTimeInterval(120)
+        _ = ledger.accept(err1, at: t3)
+        try expect(ledger.due["agy"] == t3.timeIntervalSince1970 + 120, "third AGY backoff stays capped at 120s")
+        try expect(ledger.providers[0].windows.count == 2, "still retains values within 30m window")
+
+        // 2. Outage beyond 30 minutes clears stale values
+        let tLate = now.addingTimeInterval(1801)
+        _ = ledger.accept(err1, at: tLate)
+        try expect(ledger.providers[0].windows.isEmpty && ledger.providers[0].status == "ERROR", "long outage (>30m) clears old AGY values")
+
+        // 3. Re-seed live, then verify account switch / unknown account / NEEDS_AUTH all clear immediately
+        var live2 = live
+        live2.observedAt = tLate.timeIntervalSince1970 + 10
+        live2.agyActiveAccount = "default"
+        try expect(ledger.accept(live2, at: tLate.addingTimeInterval(10)), "recovery after outage accepted")
+
+        var otherAcctErr = QuotaParsing.unavailable("agy", status: "ERROR", note: "502")
+        otherAcctErr.agyActiveAccount = "account2"
+        _ = ledger.accept(otherAcctErr, at: tLate.addingTimeInterval(70))
+        try expect(ledger.providers[0].windows.isEmpty, "different account failure never retains previous account values")
+
+        var live3 = live
+        live3.observedAt = tLate.timeIntervalSince1970 + 80
+        live3.agyActiveAccount = "default"
+        try expect(ledger.accept(live3, at: tLate.addingTimeInterval(80)), "re-seeded live")
+
+        var authErr = QuotaParsing.unavailable("agy", status: "NEEDS_AUTH", note: "需要重新登录")
+        authErr.agyActiveAccount = "default"
+        _ = ledger.accept(authErr, at: tLate.addingTimeInterval(140))
+        try expect(ledger.providers[0].windows.isEmpty && ledger.due["agy"] == tLate.timeIntervalSince1970 + 140 + 600, "NEEDS_AUTH clears immediately and backs off 600s")
     }
 
     static func main() async throws {
@@ -724,6 +786,7 @@ struct QuotaTests {
         try checks.testAgyUntouchedGroupStaysVisible()
         try checks.testAgyPreferredAccountIsShown()
         try checks.testAgySharedSnapshotAndRotationSummary()
-        print("27 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account/shared-snapshot/rotation, untouched groups, preferred account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
+        try checks.testAgySameAccountTransientFailureRetentionAndBackoff()
+        print("28 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account/shared-snapshot/rotation/transient-retention, untouched groups, preferred account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport).")
     }
 }
