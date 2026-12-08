@@ -29,6 +29,9 @@ struct AppSettings: View {
                         Text(message).font(.system(size: 10)).foregroundStyle(palette.low).fixedSize(horizontal: false, vertical: true)
                     }
                     Rectangle().fill(palette.border).frame(height: 1)
+                    Toggle("竖条隐藏未接入的服务", isOn: $store.hideDisconnected).toggleStyle(.switch)
+                    Text("隐藏尚未连接或待验证的服务图标，让桌面竖条更精简；仍可在下方列表查看全部来源。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                    Rectangle().fill(palette.border).frame(height: 1)
                     Toggle("自动更新", isOn: $store.automaticUpdates).toggleStyle(.switch)
                     Text("自动检查并下载新版本；退出余量时安装，不在工作时强制重启。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {

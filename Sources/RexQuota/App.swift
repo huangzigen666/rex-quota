@@ -15,6 +15,7 @@ final class QuotaStore: ObservableObject {
     @Published var theme = 0 { didSet { savePreferences() } }
     @Published var proxy = "" { didSet { savePreferences() } }
     @Published var automaticUpdates = true { didSet { savePreferences(); UpdateController.shared.automaticUpdatesChanged() } }
+    @Published var hideDisconnected = false { didSet { savePreferences() } }
     @Published var settingsMessage: String?
     @Published var offlineUIClock: Date?
     @Published var burnRateReport: BurnRateReport?
@@ -95,6 +96,7 @@ final class QuotaStore: ObservableObject {
             let prefs = try? JSONDecoder().decode(Preferences.self, from: data) {
             theme = (0...2).contains(prefs.theme) ? prefs.theme : 0; proxy = prefs.proxy
             automaticUpdates = prefs.automaticUpdates ?? true
+            hideDisconnected = prefs.hideDisconnected ?? false
         }
         if args.contains("--offline-agy") {
             snapshot = QuotaSnapshot.demo(at: Date())
@@ -237,7 +239,7 @@ final class QuotaStore: ObservableObject {
             self.busy = false; self.operation = nil
         }
     }
-    private struct Preferences: Codable { var theme: Int; var proxy: String; var automaticUpdates: Bool? }
+    private struct Preferences: Codable { var theme: Int; var proxy: String; var automaticUpdates: Bool?; var hideDisconnected: Bool? }
     private func ensureDirectory() throws {
         try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
@@ -249,7 +251,7 @@ final class QuotaStore: ObservableObject {
     }
     private func savePreferences() {
         guard !ProcessInfo.processInfo.arguments.contains("--render-previews"), !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
-        do { try write(Preferences(theme: theme, proxy: proxy, automaticUpdates: automaticUpdates), to: stateDirectory.appendingPathComponent("preferences.json")) }
+        do { try write(Preferences(theme: theme, proxy: proxy, automaticUpdates: automaticUpdates, hideDisconnected: hideDisconnected), to: stateDirectory.appendingPathComponent("preferences.json")) }
         catch { settingsMessage = "外观、连接与更新设置未能保存" }
     }
     private func saveSnapshot() {
@@ -555,6 +557,7 @@ struct LivePanel: View {
             QuotaRail(snapshot: store.displaySnapshot,
                 demo: store.demo, dark: store.theme == 0 ? systemScheme == .dark : store.theme == 2,
                 now: ProcessInfo.processInfo.arguments.contains("--offline-agy") ? store.offlineUIClock ?? timeline.date : timeline.date, busy: store.busy, message: store.message,
+                hideDisconnected: store.hideDisconnected,
                 toggleMode: { store.demo.toggle(); store.message = nil },
                 toggleTheme: { store.theme = (store.theme + 1) % 3 },
                 refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) },

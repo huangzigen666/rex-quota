@@ -60,6 +60,20 @@ public struct CLIUsageDetail: Codable, Equatable, Sendable {
     }
 }
 
+public struct ProjectUsage: Codable, Equatable, Sendable {
+    public var project: String
+    public var cli: String
+    public var weightedUnits: Double
+    public var requestCount: Int
+
+    public init(project: String, cli: String, weightedUnits: Double, requestCount: Int) {
+        self.project = project
+        self.cli = cli
+        self.weightedUnits = weightedUnits
+        self.requestCount = requestCount
+    }
+}
+
 public struct BurnRateReport: Codable, Equatable, Sendable {
     public var activeRatePerHour: Double
     public var rate15mPerHour: Double
@@ -68,6 +82,13 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
     public var status: BurnRateStatus
     public var cliShares: [CLIShare]
     public var cliDetails: [String: CLIUsageDetail]
+    public var totalRequests24h: Int
+    public var totalFreshInput24h: Int
+    public var totalCacheRead24h: Int
+    public var totalCacheWrite24h: Int
+    public var totalOutput24h: Int
+    public var overallCacheHitPercent: Double?
+    public var topProjects24h: [ProjectUsage]
     public var spike: SpikeAlert?
 
     public init(
@@ -78,6 +99,13 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
         status: BurnRateStatus,
         cliShares: [CLIShare],
         cliDetails: [String: CLIUsageDetail] = [:],
+        totalRequests24h: Int = 0,
+        totalFreshInput24h: Int = 0,
+        totalCacheRead24h: Int = 0,
+        totalCacheWrite24h: Int = 0,
+        totalOutput24h: Int = 0,
+        overallCacheHitPercent: Double? = nil,
+        topProjects24h: [ProjectUsage] = [],
         spike: SpikeAlert?
     ) {
         self.activeRatePerHour = activeRatePerHour
@@ -87,6 +115,13 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
         self.status = status
         self.cliShares = cliShares
         self.cliDetails = cliDetails
+        self.totalRequests24h = totalRequests24h
+        self.totalFreshInput24h = totalFreshInput24h
+        self.totalCacheRead24h = totalCacheRead24h
+        self.totalCacheWrite24h = totalCacheWrite24h
+        self.totalOutput24h = totalOutput24h
+        self.overallCacheHitPercent = overallCacheHitPercent
+        self.topProjects24h = topProjects24h
         self.spike = spike
     }
 
@@ -196,6 +231,24 @@ public enum BurnRateEngine {
             return .safe
         }()
 
+        let totalFresh24h = win24h.reduce(0) { $0 + $1.freshInput }
+        let totalCacheRead24h = win24h.reduce(0) { $0 + $1.cacheRead }
+        let totalCacheWrite24h = win24h.reduce(0) { $0 + $1.cacheWrite }
+        let totalOut24h = win24h.reduce(0) { $0 + $1.billableOutput }
+        let totalIn24h = totalFresh24h + totalCacheRead24h + totalCacheWrite24h
+        let overallHitPct: Double? = totalIn24h > 0 ? (Double(totalCacheRead24h) / Double(totalIn24h)) * 100.0 : nil
+
+        let namedEvents24h = win24h.filter { $0.project != "unknown" && !$0.project.isEmpty }
+        let byProjCLI = Dictionary(grouping: namedEvents24h) { "\($0.project)\u{0}\($0.cli)" }
+        let topProjects: [ProjectUsage] = byProjCLI.values.compactMap { list -> ProjectUsage? in
+            guard let first = list.first else { return nil }
+            let sum = list.reduce(0.0) { $0 + $1.weightedUnits }
+            return ProjectUsage(project: first.project, cli: first.cli, weightedUnits: sum, requestCount: list.count)
+        }
+        .sorted { $0.weightedUnits != $1.weightedUnits ? $0.weightedUnits > $1.weightedUnits : $0.project < $1.project }
+        .prefix(3)
+        .map { $0 }
+
         let spike = detectSpike(events: events, nowTs: nowTs, hardFloorUnits: hardSpikeFloorUnits)
 
         return BurnRateReport(
@@ -206,6 +259,13 @@ public enum BurnRateEngine {
             status: status,
             cliShares: shares,
             cliDetails: details,
+            totalRequests24h: win24h.count,
+            totalFreshInput24h: totalFresh24h,
+            totalCacheRead24h: totalCacheRead24h,
+            totalCacheWrite24h: totalCacheWrite24h,
+            totalOutput24h: totalOut24h,
+            overallCacheHitPercent: overallHitPct,
+            topProjects24h: topProjects,
             spike: spike
         )
     }

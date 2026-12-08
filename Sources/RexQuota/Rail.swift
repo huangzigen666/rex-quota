@@ -619,12 +619,6 @@ struct RailNode: View {
                     Text(period).font(.system(size: 7, weight: .medium))
                         .foregroundStyle(palette.secondary).lineLimit(1)
                 }
-                if let third = provider.agyThirdPartyWeekly {
-                    // Always visible so the separate Claude/GPT weekly pool is not forgotten.
-                    Text("Claude/GPT " + QuotaFormatting.percent(third.usableRemaining(at: now)))
-                        .font(.system(size: 7, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(palette.ink.opacity(0.78)).lineLimit(1).minimumScaleFactor(0.7)
-                }
             }.padding(.vertical, 1).frame(width: 64).foregroundStyle(palette.ink)
                 .background(palette.ink.opacity(hovering || showDetails ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 18))
                 .contentShape(Rectangle())
@@ -647,6 +641,7 @@ struct QuotaRail: View {
     let now: Date
     var busy = false
     var message: String? = nil
+    var hideDisconnected = false
     var toggleMode: (() -> Void)?
     var toggleTheme: (() -> Void)?
     var refresh: (() -> Void)?
@@ -656,20 +651,50 @@ struct QuotaRail: View {
     // record the behind-window glass; the live app still uses DesktopGlass.
     var previewSolid = false
     @State private var showOptions = false
+    @State private var showGlobalUsage = false
     @ObservedObject private var updates = UpdateController.shared
+    @ObservedObject private var dockController = PanelController.shared
     private var palette: Palette { Palette(dark: dark) }
+    private var popoverEdge: Edge { dockController.dock == .left ? .trailing : .leading }
     private var hasPendingUpdate: Bool { !demo && !previewSolid && updates.pending != nil }
+    private var burnReport: BurnRateReport? { (demo || previewSolid) ? nil : dockController.keyStore?.burnRateReport }
+    private var hasSpike: Bool { burnReport?.spike != nil }
+    private var visibleProviders: [ProviderSnapshot] {
+        guard hideDisconnected && !demo && !previewSolid else { return snapshot.providers }
+        let disconnected: Set<String> = ["NOT_CONNECTED", "UNSUPPORTED", "NEEDS_AUTH", "BLOCKED_INPUT", "BLOCKED_PERMISSION"]
+        let active = snapshot.providers.filter { !(disconnected.contains($0.status) && $0.observedAt == nil) }
+        return active.isEmpty ? snapshot.providers : active
+    }
     // Only a failed read raises the aggregate state; a bucket that is merely due for its next read keeps its value.
     private var hasRefreshIssue: Bool { snapshot.providers.contains { $0.refreshIssue != nil } }
     var body: some View {
         VStack(spacing: 9) {
             HStack(spacing: 4) {
-                Text("余量").font(.system(size: 11, weight: .medium)).tracking(1)
-                if demo { Circle().fill(Color(red: 0.85, green: 0.60, blue: 0.34)).frame(width: 4, height: 4) }
-            }.frame(height: 20).help(demo ? "设计预览 · 以下均为演示数据" : "真实账户采集结果")
+                HStack(spacing: 4) {
+                    Text("余量").font(.system(size: 11, weight: .medium)).tracking(1)
+                    if demo { Circle().fill(Color(red: 0.85, green: 0.60, blue: 0.34)).frame(width: 4, height: 4) }
+                }
+                .frame(maxWidth: .infinity)
                 .overlay { if !previewSolid { RailDragSurface() } }
+                if !demo && !previewSolid {
+                    Button { showGlobalUsage.toggle() } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "chart.bar.fill")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(hasSpike ? palette.low : palette.secondary)
+                                .frame(width: 18, height: 18)
+                            if hasSpike {
+                                Circle().fill(palette.low).frame(width: 4.5, height: 4.5)
+                                    .overlay(Circle().stroke(palette.background, lineWidth: 1))
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help(hasSpike ? "本机 CLI 总览 · 检测到近 5m 消耗激增" : "本机 CLI 总览（近 24h 跨 CLI 占比与活跃项目）")
+                }
+            }.frame(height: 20).help(demo ? "设计预览 · 以下均为演示数据" : "拖拽移动竖条；点击右侧图标查看本机 CLI 总览")
             VStack(spacing: 3) {
-                ForEach(snapshot.providers) { RailNode(provider: $0, now: now, palette: palette) }
+                ForEach(visibleProviders) { RailNode(provider: $0, now: now, palette: palette) }
             }
             Rectangle().fill(palette.border).frame(width: 30, height: 1)
             HStack(spacing: 12) {
@@ -687,15 +712,6 @@ struct QuotaRail: View {
                         }
                     }
                 }.buttonStyle(.plain).help(updates.pending.map { "外观与显示 · 发现新版本 v\($0.manifest.version) 可升级" } ?? "外观与显示")
-                    .popover(isPresented: $showOptions, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
-                        RailOptions(palette: palette, demo: demo,
-                            burnRateReport: demo ? nil : PanelController.shared.keyStore?.burnRateReport,
-                            toggleMode: { showOptions = false; toggleMode?() },
-                            toggleTheme: { showOptions = false; toggleTheme?() },
-                            pin: { showOptions = false; pin?() },
-                            connections: { showOptions = false; connections?() })
-                    }
-                    .onChange(of: showOptions) { _, open in PanelController.shared.holdOpen(open) }
             }.foregroundStyle(palette.secondary).frame(height: 24)
             Text(demo ? "演示" : busy ? "同步中" : "自动")
                 .font(.system(size: 7.5, weight: .medium))
@@ -712,14 +728,154 @@ struct QuotaRail: View {
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: 27).stroke(palette.border, lineWidth: 1))
+            .popover(isPresented: $showGlobalUsage, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
+                GlobalUsagePopover(report: burnReport, palette: palette)
+            }
+            .popover(isPresented: $showOptions, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
+                RailOptions(palette: palette, demo: demo,
+                    toggleMode: { showOptions = false; toggleMode?() },
+                    toggleTheme: { showOptions = false; toggleTheme?() },
+                    pin: { showOptions = false; pin?() },
+                    connections: { showOptions = false; connections?() })
+            }
+            .onChange(of: showGlobalUsage) { _, open in PanelController.shared.holdOpen(open || showOptions) }
+            .onChange(of: showOptions) { _, open in PanelController.shared.holdOpen(open || showGlobalUsage) }
             .preferredColorScheme(dark ? .dark : .light)
+    }
+}
+
+struct GlobalUsagePopover: View {
+    let report: BurnRateReport?
+    let palette: Palette
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("本机 CLI 总览")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("近 24h")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.secondary)
+                Spacer(minLength: 4)
+                if let report {
+                    let badge = burnStatusBadge(report.status)
+                    Text(badge.label)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(badge.isWarn ? palette.low : palette.secondary)
+                }
+            }
+            if let report, (!report.cliShares.isEmpty || report.spike != nil) {
+                VStack(alignment: .leading, spacing: 4) {
+                    let hitPart = report.overallCacheHitPercent.map { " · 缓存命中 \(Int($0.rounded()))%" } ?? ""
+                    Text("净输入 \(compactTokenCount(report.totalFreshInput24h)) · 输出 \(compactTokenCount(report.totalOutput24h))\(hitPart)")
+                        .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("共 \(report.totalRequests24h) 次有效调用 · 纯本地只读统计")
+                        .font(.system(size: 10)).monospacedDigit()
+                        .foregroundStyle(palette.secondary)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                if !report.cliShares.isEmpty {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("跨 CLI 占比")
+                            .font(.system(size: 9, weight: .semibold)).tracking(0.8)
+                            .foregroundStyle(palette.secondary)
+                        GeometryReader { proxy in
+                            let totalGap = CGFloat(max(0, report.cliShares.count - 1)) * 1.5
+                            let usableWidth = max(1, proxy.size.width - totalGap)
+                            HStack(spacing: 1.5) {
+                                ForEach(report.cliShares, id: \.cli) { item in
+                                    let fraction = max(0.03, item.sharePercent / 100.0)
+                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                        .fill(cliColor(item.cli, dark: palette.dark))
+                                        .frame(width: max(4, usableWidth * fraction))
+                                }
+                            }
+                        }
+                        .frame(height: 6)
+                        .clipShape(Capsule())
+
+                        ForEach(report.cliShares.prefix(5), id: \.cli) { item in
+                            HStack(spacing: 6) {
+                                Circle().fill(cliColor(item.cli, dark: palette.dark)).frame(width: 6, height: 6)
+                                Text(cliDisplayName(item.cli)).font(.system(size: 11))
+                                Spacer()
+                                Text("\(Int(item.sharePercent.rounded()))%")
+                                    .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                                    .foregroundStyle(palette.secondary)
+                            }
+                        }
+                    }
+                }
+
+                if !report.topProjects24h.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("活跃项目 Top \(report.topProjects24h.count)")
+                            .font(.system(size: 9, weight: .semibold)).tracking(0.8)
+                            .foregroundStyle(palette.secondary)
+                        ForEach(report.topProjects24h, id: \.project) { proj in
+                            HStack(spacing: 6) {
+                                Text(proj.project)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
+                                Text(cliDisplayName(proj.cli))
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(palette.secondary)
+                                Spacer(minLength: 4)
+                                Text("\(proj.requestCount) 次")
+                                    .font(.system(size: 10)).monospacedDigit()
+                                    .foregroundStyle(palette.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if let spike = report.spike {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text("近 5m 激增 \(String(format: "%.1f", spike.multiplier))× · \(cliDisplayName(spike.topCLI)) @ \(spike.topProject)")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(palette.low)
+                        Text(spike.summary)
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            } else {
+                Text("近 24h 暂无本机 CLI 会话日志记录。运行 Claude Code、Codex、Gemini CLI、OpenCode、Grok CLI 或 DeepSeek Harness 后会自动汇总。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(width: 264)
+        .foregroundStyle(palette.ink)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(palette.dark ? Material.thickMaterial : Material.regularMaterial)
+                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(palette.surface)
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(palette.border, lineWidth: 1))
+        .preferredColorScheme(palette.dark ? .dark : .light)
     }
 }
 
 struct RailOptions: View {
     let palette: Palette
     let demo: Bool
-    var burnRateReport: BurnRateReport? = nil
     var toggleMode: () -> Void
     var toggleTheme: () -> Void
     var pin: () -> Void
@@ -740,10 +896,6 @@ struct RailOptions: View {
                         .background(palette.accent.opacity(palette.dark ? 0.16 : 0.10), in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 4)
-            }
-            if let report = burnRateReport, (!report.cliShares.isEmpty || report.spike != nil) {
-                globalCLIOverviewCard(report)
                 Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 4)
             }
             option(demo ? "查看真实数据" : "设计预览", icon: "circle.lefthalf.filled", action: toggleMode)
@@ -799,57 +951,6 @@ struct RailOptions: View {
         }.buttonStyle(.plain)
     }
 
-    @ViewBuilder
-    private func globalCLIOverviewCard(_ report: BurnRateReport) -> some View {
-        let badge = burnStatusBadge(report.status)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("本机跨 CLI · 近 24h")
-                    .font(.system(size: 9, weight: .semibold)).tracking(0.8)
-                    .foregroundStyle(palette.secondary)
-                Spacer(minLength: 4)
-                Text(badge.label)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(badge.isWarn ? palette.low : palette.secondary)
-            }
-            if !report.cliShares.isEmpty {
-                GeometryReader { proxy in
-                    let totalGap = CGFloat(max(0, report.cliShares.count - 1)) * 1.5
-                    let usableWidth = max(1, proxy.size.width - totalGap)
-                    HStack(spacing: 1.5) {
-                        ForEach(report.cliShares, id: \.cli) { item in
-                            let fraction = max(0.03, item.sharePercent / 100.0)
-                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                .fill(cliColor(item.cli, dark: palette.dark))
-                                .frame(width: max(4, usableWidth * fraction))
-                        }
-                    }
-                }
-                .frame(height: 5)
-                .clipShape(Capsule())
-
-                let legend = report.cliShares.prefix(4).map {
-                    "\(cliDisplayName($0.cli)) \(Int($0.sharePercent.rounded()))%"
-                }.joined(separator: " · ")
-                Text(legend)
-                    .font(.system(size: 9.5)).monospacedDigit()
-                    .foregroundStyle(palette.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let spike = report.spike {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 8, weight: .semibold))
-                    Text("5m 激增 \(String(format: "%.1f", spike.multiplier))× · \(cliDisplayName(spike.topCLI)) @ \(spike.topProject)")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .foregroundStyle(palette.low)
-            }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 8)
-        .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
 }
 
 struct RailDesignBoard: View {
