@@ -166,7 +166,7 @@ struct PreviewMenuBarShowcase: View {
                     .overlay(PreviewArrow().stroke(cardStroke, lineWidth: 1))
                     .frame(width: 16, height: 8)
                     .offset(x: 13)
-                RailDetails(provider: deepseek, now: now, palette: Palette(dark: dark))
+                RailDetails(provider: deepseek, now: now, palette: Palette(dark: dark), previewStatic: true)
                     .shadow(color: Color.black.opacity(0.28), radius: 18, y: 10)
             }
             .padding(.top, 30)

@@ -170,6 +170,8 @@ struct RailDetails: View {
     var keyStore: QuotaStore? = nil
     let now: Date
     let palette: Palette
+    var previewStatic: Bool = false
+    var previewLocalUsage: CLIUsageDetail? = nil
     @State private var topUpIssue: String?
     @State private var selectedAgyAccountID: String?
     @State private var agySwitchMessage: String?
@@ -230,7 +232,19 @@ struct RailDetails: View {
         }
     }
     var body: some View {
-        ScrollView {
+        Group {
+            if previewStatic {
+                detailContent
+            } else {
+                ScrollView { detailContent }.frame(width: 286, height: 540)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background { surface }
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(palette.border, lineWidth: 1))
+        .preferredColorScheme(palette.dark ? .dark : .light)
+    }
+    private var detailContent: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 12) {
                 QuotaRing(provider: provider, now: now, palette: palette, diameter: 48)
@@ -439,7 +453,7 @@ struct RailDetails: View {
                     .font(.system(size: 10)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let detail = keyStore?.burnRateReport?.detail(forProviderID: provider.id) {
+            if let detail = previewLocalUsage ?? keyStore?.burnRateReport?.detail(forProviderID: provider.id) {
                 providerLocalUsageCard(detail)
             }
             Rectangle().fill(palette.border).frame(height: 1)
@@ -452,11 +466,6 @@ struct RailDetails: View {
                 if let issue = provider.refreshIssue { Text(issue).foregroundStyle(palette.low) }
             }.font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 286).foregroundStyle(palette.ink)
-        }.frame(width: 286, height: 540)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .background { surface }
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(palette.border, lineWidth: 1))
-            .preferredColorScheme(palette.dark ? .dark : .light)
     }
     @ViewBuilder
     private func agyAccountChip(_ acct: AgyAccountSnapshot, currentID: String?) -> some View {
@@ -676,7 +685,7 @@ struct QuotaRail: View {
                 }
                 .frame(maxWidth: .infinity)
                 .overlay { if !previewSolid { RailDragSurface() } }
-                if !demo && !previewSolid {
+                if !demo || previewSolid {
                     Button { showGlobalUsage.toggle() } label: {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "chart.bar.fill")

@@ -726,14 +726,66 @@ func exportPreviews() throws {
     // while the shared 5h pool is healthy. Gemini 4 Argon can reach exactly this state.
     var lowSnapshot = QuotaSnapshot.demo(at: now)
     lowSnapshot.providers[2].windows[2].remainingPercent = 0
+    let demoBurnReport = BurnRateReport(
+        activeRatePerHour: 42_500,
+        rate15mPerHour: 48_000,
+        rate60mPerHour: 34_250,
+        estimatedTimeToEmpty: nil,
+        status: .safe,
+        cliShares: [
+            CLIShare(cli: "claude", weightedUnits: 460_000, sharePercent: 46),
+            CLIShare(cli: "codex", weightedUnits: 310_000, sharePercent: 31),
+            CLIShare(cli: "gemini", weightedUnits: 180_000, sharePercent: 18),
+            CLIShare(cli: "dsh", weightedUnits: 50_000, sharePercent: 5),
+        ],
+        cliDetails: [:],
+        totalRequests24h: 42,
+        totalFreshInput24h: 128_400,
+        totalCacheRead24h: 272_800,
+        totalCacheWrite24h: 0,
+        totalOutput24h: 34_200,
+        overallCacheHitPercent: 68,
+        topProjects24h: [
+            ProjectUsage(project: "api-gateway", cli: "claude", weightedUnits: 460_000, requestCount: 19),
+            ProjectUsage(project: "web-studio", cli: "codex", weightedUnits: 310_000, requestCount: 14),
+            ProjectUsage(project: "cli-tools", cli: "gemini", weightedUnits: 180_000, requestCount: 9),
+        ],
+        dailyTrend7d: [
+            DailyUsageBucket(dayLabel: "12/2", weightedUnits: 210_000, requestCount: 18, isToday: false),
+            DailyUsageBucket(dayLabel: "12/3", weightedUnits: 340_000, requestCount: 27, isToday: false),
+            DailyUsageBucket(dayLabel: "12/4", weightedUnits: 180_000, requestCount: 14, isToday: false),
+            DailyUsageBucket(dayLabel: "12/5", weightedUnits: 490_000, requestCount: 39, isToday: false),
+            DailyUsageBucket(dayLabel: "12/6", weightedUnits: 620_000, requestCount: 51, isToday: false),
+            DailyUsageBucket(dayLabel: "12/7", weightedUnits: 410_000, requestCount: 33, isToday: false),
+            DailyUsageBucket(dayLabel: "今", weightedUnits: 540_000, requestCount: 42, isToday: true),
+        ],
+        spike: nil
+    )
+    let demoClaudeDetail = CLIUsageDetail(
+        cli: "claude",
+        requestCount: 19,
+        freshInput: 58_600,
+        cacheRead: 164_200,
+        cacheWrite: 0,
+        billableOutput: 15_400,
+        cacheHitPercent: 74,
+        topProject: "api-gateway",
+        activeRatePerHour: 24_000,
+        status: .safe,
+        spike: nil
+    )
     let views: [(String, AnyView)] = [
         ("rail-board", AnyView(RailDesignBoard(snapshot: .demo(at: now), demo: true, now: now))),
         ("rail-light", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: false, now: now))),
         ("rail-dark", AnyView(QuotaRail(snapshot: .demo(at: now), demo: true, dark: true, now: now))),
-        ("rail-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[0], now: now, palette: Palette(dark: true)))),
-        ("rail-antigravity-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[2], now: now, palette: Palette(dark: true)))),
-        ("rail-antigravity-low-detail", AnyView(RailDetails(provider: lowSnapshot.providers[2], now: now, palette: Palette(dark: true)))),
-        ("rail-antigravity-low-detail-light", AnyView(RailDetails(provider: lowSnapshot.providers[2], now: now, palette: Palette(dark: false)))),
+        ("rail-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[0], now: now, palette: Palette(dark: true), previewStatic: true, previewLocalUsage: demoClaudeDetail))),
+        ("rail-detail-light", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[0], now: now, palette: Palette(dark: false), previewStatic: true, previewLocalUsage: demoClaudeDetail))),
+        ("rail-detail-dark", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[0], now: now, palette: Palette(dark: true), previewStatic: true, previewLocalUsage: demoClaudeDetail))),
+        ("global-usage-light", AnyView(GlobalUsagePopover(report: demoBurnReport, palette: Palette(dark: false)))),
+        ("global-usage-dark", AnyView(GlobalUsagePopover(report: demoBurnReport, palette: Palette(dark: true)))),
+        ("rail-antigravity-detail", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[2], now: now, palette: Palette(dark: true), previewStatic: true))),
+        ("rail-antigravity-low-detail", AnyView(RailDetails(provider: lowSnapshot.providers[2], now: now, palette: Palette(dark: true), previewStatic: true))),
+        ("rail-antigravity-low-detail-light", AnyView(RailDetails(provider: lowSnapshot.providers[2], now: now, palette: Palette(dark: false), previewStatic: true))),
         ("rail-options-dark", AnyView(RailOptions(palette: Palette(dark: true), demo: true, toggleMode: {}, toggleTheme: {}, pin: {}, connections: {}))),
         ("rail-options-light", AnyView(RailOptions(palette: Palette(dark: false), demo: true, toggleMode: {}, toggleTheme: {}, pin: {}, connections: {}))),
         ("rail-low", AnyView(QuotaRail(snapshot: lowSnapshot, demo: true, dark: true, now: now))),
@@ -745,8 +797,8 @@ func exportPreviews() throws {
         ("dock-revealed-dark", AnyView(PreviewDockShowcase(dark: true, revealed: true, now: now))),
         ("menubar-light", AnyView(PreviewMenuBarShowcase(dark: false, now: now))),
         ("menubar-dark", AnyView(PreviewMenuBarShowcase(dark: true, now: now))),
-        ("deepseek-detail-light", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[4], now: now, palette: Palette(dark: false)))),
-        ("deepseek-detail-dark", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[4], now: now, palette: Palette(dark: true)))),
+        ("deepseek-detail-light", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[4], now: now, palette: Palette(dark: false), previewStatic: true))),
+        ("deepseek-detail-dark", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[4], now: now, palette: Palette(dark: true), previewStatic: true))),
         ("rail-live", AnyView(RailDesignBoard(snapshot: store.snapshot, demo: false, now: now)))
     ]
     for (name, view) in views {
