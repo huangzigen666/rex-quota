@@ -36,7 +36,7 @@ node --test Tests/providers.test.mjs Tests/cli.test.mjs
 node --test Tests/installer.test.mjs
 
 # 3. 本地打包与通用发布包（arm64 + x86_64，要求稳定签名身份）
-zsh scripts/build-app.sh
+zsh scripts/build-app.sh [--install] [--clean]
 zsh scripts/build-release.sh --candidate <candidate-dir-name>
 ```
 
