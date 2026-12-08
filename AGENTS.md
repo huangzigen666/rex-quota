@@ -8,11 +8,11 @@
 
 | 路径 | 职责边界 | 核心入口 / 文件 |
 |---|---|---|
-| `Sources/QuotaCore/` | 纯业务逻辑层（无 UI/网络副作用）：数据模型、解析、格式化、停靠状态机、低额度触发锁存、余额消耗历史、更新清单与子进程封装 | `Quota.swift`、`AntigravityQuota.swift`、`Parsing.swift`、`Docking.swift`、`BalanceHistory.swift`、`UpdateManifest.swift`、`ChildCommand.swift`、`Formatting.swift`、`Links.swift` |
+| `Sources/QuotaCore/` | 纯业务逻辑层（无 UI/网络副作用）：数据模型、解析、格式化、停靠状态机、低额度触发锁存、余额消耗历史、本地用量 SQLite 与跨 CLI 增量解析、Burn Rate 与爆量归因、更新清单与子进程封装 | `Quota.swift`、`AntigravityQuota.swift`、`Parsing.swift`、`Docking.swift`、`BalanceHistory.swift`、`LocalUsageStore.swift`、`LocalLogAdapters.swift`、`BurnRateEngine.swift`、`UpdateManifest.swift`、`ChildCommand.swift`、`Formatting.swift`、`Links.swift` |
 | `Sources/QuotaRuntime/` | 运行时读取与凭据层：Keychain 静默读写、各 Provider 网络/CLI 拉取、AGY 环境与共享状态接入 | `Providers.swift` |
 | `Sources/RexQuota/` | macOS 桌面与菜单栏 App：状态存储、88 pt 毛玻璃贴边竖条、详情弹层、设置页、登录启动、应用内自更新、预览与 UI 验收入口 | `App.swift`（`@main`）、`Rail.swift`、`Docking.swift`、`Glass.swift`、`Settings.swift`、`UpdateController.swift`、`LoginItemManager.swift`、`Previews.swift`、`AgyUIAcceptance.swift`、`Resources/` |
 | `Sources/QuotaNativeProbe/` | 独立原生探测可执行文件，绕开 GUI 直接验证 `QuotaRuntime` 抓取输出 | `Probe.swift` |
-| `Tests/` | 双栈无框架依赖测试：`QuotaCoreTests/` 与 `QuotaRuntimeChecks/`（Swift 可执行校验目标）；`*.test.mjs`（Node 内建测试）；`fixtures/` 合成样本 | `QuotaCoreTests/QuotaTests.swift`、`QuotaRuntimeChecks/Checks.swift`、`providers.test.mjs`、`cli.test.mjs`、`installer.test.mjs` |
+| `Tests/` | 双栈无框架依赖测试：`QuotaCoreTests/` 与 `QuotaRuntimeChecks/`（Swift 可执行校验目标）；`*.test.mjs`（Node 内建测试）；`fixtures/` 合成样本 | `QuotaCoreTests/QuotaTests.swift`、`QuotaCoreTests/LocalUsageTests.swift`、`QuotaRuntimeChecks/Checks.swift`、`providers.test.mjs`、`cli.test.mjs`、`installer.test.mjs` |
 | `scripts/` | 本地/发布打包、签名公证、安装器、跨平台 CLI 与原生/同步验证脚本 | 构建发布：`build-app.sh`、`build-release.sh`、`build-icons.sh`、`bundle-installer.sh`、`signing-identity.sh`、`notarize.sh`、`install.sh`<br>跨平台 CLI：`quota-cli.mjs`、`quota-cli-lib.mjs`、`quota-portable.mjs`、`build-cli.sh`<br>探测验收：`probe.mjs`、`providers.mjs`、`check-agy-usage.mjs`、`inspect-runtime.mjs`、`verify-native.mjs`、`verify-sync.mjs`、`verify-app-icon.swift` |
 | `packaging/` | 应用包元数据与母版图标素材 | `Info.plist`、`AppIcon.png`、`icon-reference-04B2.png` |
 | `docs/` | 阶段设计/验收记录（`STAGE-*.md`）与专题边界说明（`KEYCHAIN-SILENT-READ.md`、`NOTARIZATION.md`、`CROSS-PLATFORM-PLAN.md`、`TERMINAL-INSTALL.md`、`ASSETS.md`） | 按需查阅，不作为运行时依赖 |
