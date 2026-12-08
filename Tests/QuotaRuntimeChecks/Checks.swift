@@ -128,10 +128,17 @@ struct RuntimeChecks {
             .write(to: dshDir.appendingPathComponent("session.jsonl"))
 
         let scanner = LocalUsageScanner(stateDirectory: stateDir, environment: ["HOME": fakeHome.path])
-        let first = scanner.scan(now: now)
+        let firstResult = scanner.scanWithDiagnostics(now: now)
+        let first = firstResult?.report
         try expect(first != nil, "LocalUsageScanner must return a BurnRateReport")
         try expect(first?.cliShares.count == 3, "LocalUsageScanner must discover Claude, Codex, and DSH")
         try expect(first?.status != .idle, "recent activity within 15m must not be idle")
+        try expect(first?.dailyTrend7d.count == 7 && first?.dailyTrend7d.last?.isToday == true, "7-day trend buckets populated")
+        try expect(firstResult?.diagnostics.count == 6, "diagnostics must cover all 6 local CLI sources")
+        let claudeDiag = firstResult?.diagnostics.first { $0.cli == "claude" }
+        let grokDiag = firstResult?.diagnostics.first { $0.cli == "grok_cli" }
+        try expect(claudeDiag?.exists == true && claudeDiag?.events24h == 1 && grokDiag?.exists == false,
+                   "diagnostics must accurately report existing vs missing CLI roots")
 
         // Second scan on unchanged files must be idempotent (cursor skip, exact same event count).
         let second = scanner.scan(now: now)

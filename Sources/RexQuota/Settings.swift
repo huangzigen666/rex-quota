@@ -1,4 +1,5 @@
 import SwiftUI
+import QuotaCore
 
 struct AppSettings: View {
     @ObservedObject var store: QuotaStore
@@ -71,6 +72,42 @@ struct AppSettings: View {
                         if provider.id != "deepseek" { Rectangle().fill(palette.border).frame(height: 1) }
                     }
                 }.padding(.horizontal, 14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("本机 CLI 日志扫描（只读）").font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        Button("立即扫描") { store.scanLocalUsageNow() }
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    Text("仅只读解析各 CLI 本地会话日志，不修改外部配置、不读取密钥。").font(.system(size: 10)).foregroundStyle(palette.secondary)
+                    if store.cliDiagnostics.isEmpty {
+                        Text("尚未完成首次扫描，点击右上角「立即扫描」即可查看本机 6 端日志状态。")
+                            .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                            .padding(.vertical, 4)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(store.cliDiagnostics.enumerated()), id: \.element.id) { idx, item in
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(item.events24h > 0 ? Color.green : (item.exists ? palette.accent.opacity(0.65) : palette.secondary.opacity(0.3)))
+                                        .frame(width: 6, height: 6)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.displayName).font(.system(size: 11, weight: .medium))
+                                        Text(item.rootPath).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(palette.secondary).lineLimit(1)
+                                    }
+                                    Spacer(minLength: 6)
+                                    Text(cliDiagSummary(item))
+                                        .font(.system(size: 9.5)).monospacedDigit()
+                                        .foregroundStyle(item.events24h > 0 ? palette.ink : palette.secondary)
+                                }.padding(.vertical, 7)
+                                if idx + 1 < store.cliDiagnostics.count {
+                                    Rectangle().fill(palette.border).frame(height: 1)
+                                }
+                            }
+                        }
+                    }
+                }.padding(14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
                 VStack(alignment: .leading, spacing: 9) {
                     Text("DeepSeek · 已有 API 密钥").font(.system(size: 11, weight: .medium))
                     SecureField("留空则不更改已保存的密钥", text: $key).textFieldStyle(.roundedBorder)
@@ -91,5 +128,13 @@ struct AppSettings: View {
         .frame(width: 460, height: 760)
         .foregroundStyle(palette.ink).background(palette.background)
         .onAppear { proxy = store.proxy }
+    }
+
+    private func cliDiagSummary(_ item: CLISourceDiagnostic) -> String {
+        guard item.exists else { return "未检测到目录" }
+        if item.events24h > 0 { return "24h \(item.events24h) 次 · 7d \(item.events7d) 次" }
+        if item.events7d > 0 { return "7d \(item.events7d) 次（近 24h 静默）" }
+        if item.recentFileCount > 0 { return "\(item.recentFileCount) 个日志 · 无新用量" }
+        return "近 7 天无新日志"
     }
 }

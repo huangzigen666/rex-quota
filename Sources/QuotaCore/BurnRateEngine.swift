@@ -74,6 +74,49 @@ public struct ProjectUsage: Codable, Equatable, Sendable {
     }
 }
 
+public struct DailyUsageBucket: Codable, Equatable, Sendable {
+    public var dayLabel: String
+    public var weightedUnits: Double
+    public var requestCount: Int
+    public var isToday: Bool
+
+    public init(dayLabel: String, weightedUnits: Double, requestCount: Int, isToday: Bool) {
+        self.dayLabel = dayLabel
+        self.weightedUnits = weightedUnits
+        self.requestCount = requestCount
+        self.isToday = isToday
+    }
+}
+
+public struct CLISourceDiagnostic: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { cli }
+    public var cli: String
+    public var displayName: String
+    public var rootPath: String
+    public var exists: Bool
+    public var recentFileCount: Int
+    public var events24h: Int
+    public var events7d: Int
+
+    public init(
+        cli: String,
+        displayName: String,
+        rootPath: String,
+        exists: Bool,
+        recentFileCount: Int,
+        events24h: Int,
+        events7d: Int
+    ) {
+        self.cli = cli
+        self.displayName = displayName
+        self.rootPath = rootPath
+        self.exists = exists
+        self.recentFileCount = recentFileCount
+        self.events24h = events24h
+        self.events7d = events7d
+    }
+}
+
 public struct BurnRateReport: Codable, Equatable, Sendable {
     public var activeRatePerHour: Double
     public var rate15mPerHour: Double
@@ -89,6 +132,7 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
     public var totalOutput24h: Int
     public var overallCacheHitPercent: Double?
     public var topProjects24h: [ProjectUsage]
+    public var dailyTrend7d: [DailyUsageBucket]
     public var spike: SpikeAlert?
 
     public init(
@@ -106,6 +150,7 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
         totalOutput24h: Int = 0,
         overallCacheHitPercent: Double? = nil,
         topProjects24h: [ProjectUsage] = [],
+        dailyTrend7d: [DailyUsageBucket] = [],
         spike: SpikeAlert?
     ) {
         self.activeRatePerHour = activeRatePerHour
@@ -122,6 +167,7 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
         self.totalOutput24h = totalOutput24h
         self.overallCacheHitPercent = overallCacheHitPercent
         self.topProjects24h = topProjects24h
+        self.dailyTrend7d = dailyTrend7d
         self.spike = spike
     }
 
@@ -249,6 +295,27 @@ public enum BurnRateEngine {
         .prefix(3)
         .map { $0 }
 
+        // 7-day local-calendar daily buckets (oldest -> today).
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: now)
+        var dailyBuckets: [DailyUsageBucket] = []
+        for offset in stride(from: -6, through: 0, by: 1) {
+            guard let dayStart = cal.date(byAdding: .day, value: offset, to: todayStart),
+                  let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { continue }
+            let lo = dayStart.timeIntervalSince1970
+            let hi = dayEnd.timeIntervalSince1970
+            let dayEvents = events.filter { $0.ts >= lo && $0.ts < hi }
+            let sum = dayEvents.reduce(0.0) { $0 + $1.weightedUnits }
+            let comps = cal.dateComponents([.month, .day], from: dayStart)
+            let label = offset == 0 ? "今" : String(format: "%d/%d", comps.month ?? 0, comps.day ?? 0)
+            dailyBuckets.append(DailyUsageBucket(
+                dayLabel: label,
+                weightedUnits: sum,
+                requestCount: dayEvents.count,
+                isToday: offset == 0
+            ))
+        }
+
         let spike = detectSpike(events: events, nowTs: nowTs, hardFloorUnits: hardSpikeFloorUnits)
 
         return BurnRateReport(
@@ -266,6 +333,7 @@ public enum BurnRateEngine {
             totalOutput24h: totalOut24h,
             overallCacheHitPercent: overallHitPct,
             topProjects24h: topProjects,
+            dailyTrend7d: dailyBuckets,
             spike: spike
         )
     }

@@ -150,7 +150,7 @@ extension QuotaTests {
                    "Grok Bot pool estimator must measure 10%/h and skip upward pool reset")
 
         // 8. BurnRateEngine: dual-window rate + 4-class Spike Attribution (RETRY_LOOP, CONTEXT_BLOAT, PARALLEL_BURST).
-        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let baseNow = Date(timeIntervalSince1970: 1_800_021_600)
         let nowTs = baseNow.timeIntervalSince1970
         // Seed 5 calm baseline 5-minute buckets (~10k units each).
         var synth: [UsageEvent] = []
@@ -231,6 +231,9 @@ extension QuotaTests {
                    && burstReport.detail(forProviderID: "deepseek")?.requestCount == 1
                    && burstReport.detail(forProviderID: "grok") == nil,
                    "provider detail mapping must isolate each provider to its own CLI and return nil when unused")
+        try expect(burstReport.dailyTrend7d.count == 7 && burstReport.dailyTrend7d.last?.isToday == true
+                   && (burstReport.dailyTrend7d.last?.weightedUnits ?? 0) > 0,
+                   "BurnRateEngine must emit 7 ordered local-calendar daily buckets ending with today")
 
         // 9. Zero external side effects: external home snapshot hashes strictly unchanged.
         let extRoot = dir.appendingPathComponent("external_homes", isDirectory: true)

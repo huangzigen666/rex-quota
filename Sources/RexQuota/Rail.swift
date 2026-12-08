@@ -810,6 +810,43 @@ struct GlobalUsagePopover: View {
                     }
                 }
 
+                if report.dailyTrend7d.contains(where: { $0.weightedUnits > 0 }) {
+                    let maxUnits = max(1.0, report.dailyTrend7d.map(\.weightedUnits).max() ?? 1.0)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("近 7 天趋势")
+                                .font(.system(size: 9, weight: .semibold)).tracking(0.8)
+                                .foregroundStyle(palette.secondary)
+                            Spacer()
+                            let weekCalls = report.dailyTrend7d.reduce(0) { $0 + $1.requestCount }
+                            Text("7d 共 \(weekCalls) 次")
+                                .font(.system(size: 9.5)).monospacedDigit()
+                                .foregroundStyle(palette.secondary)
+                        }
+                        HStack(alignment: .bottom, spacing: 5) {
+                            ForEach(Array(report.dailyTrend7d.enumerated()), id: \.offset) { _, day in
+                                let ratio = day.weightedUnits > 0 ? max(0.12, day.weightedUnits / maxUnits) : 0.05
+                                VStack(spacing: 3) {
+                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                        .fill(day.isToday
+                                              ? (report.spike != nil ? palette.low : palette.accent)
+                                              : (day.weightedUnits > 0 ? palette.secondary.opacity(0.45) : palette.track))
+                                        .frame(height: max(2, 28 * ratio))
+                                    Text(day.dayLabel)
+                                        .font(.system(size: 8, weight: day.isToday ? .semibold : .regular))
+                                        .foregroundStyle(day.isToday ? palette.ink : palette.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .help("\(day.dayLabel)：\(day.requestCount) 次调用")
+                            }
+                        }
+                        .frame(height: 42, alignment: .bottom)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
                 if !report.topProjects24h.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("活跃项目 Top \(report.topProjects24h.count)")

@@ -19,6 +19,7 @@ final class QuotaStore: ObservableObject {
     @Published var settingsMessage: String?
     @Published var offlineUIClock: Date?
     @Published var burnRateReport: BurnRateReport?
+    @Published var cliDiagnostics: [CLISourceDiagnostic] = []
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
     var displaySnapshot: QuotaSnapshot { ProcessInfo.processInfo.arguments.contains("--offline-agy") ? snapshot : demo ? demoSnapshot : snapshot }
     @Published private var balanceSeries: DeepSeekBalanceSeries?
@@ -158,6 +159,9 @@ final class QuotaStore: ObservableObject {
         generation += 1; scheduler?.cancel(); scheduler = nil; operation?.cancel(); operation = nil
         usageScanTask?.cancel(); usageScanTask = nil; busy = false
     }
+    func scanLocalUsageNow() {
+        scheduleLocalUsageScanIfDue(force: true)
+    }
     private func scheduleLocalUsageScanIfDue(force: Bool) {
         guard !demo, !sleeping,
               !ProcessInfo.processInfo.arguments.contains("--offline-agy"),
@@ -168,11 +172,12 @@ final class QuotaStore: ObservableObject {
         lastUsageScanAt = now.timeIntervalSince1970
         let scanner = LocalUsageScanner(stateDirectory: stateDirectory)
         usageScanTask = Task { [weak self] in
-            let report = await Task.detached(priority: .utility) {
-                scanner.scan(now: now)
+            let result = await Task.detached(priority: .utility) {
+                scanner.scanWithDiagnostics(now: now)
             }.value
             guard !Task.isCancelled, let self else { return }
-            self.burnRateReport = report
+            self.burnRateReport = result?.report
+            self.cliDiagnostics = result?.diagnostics ?? []
             self.usageScanTask = nil
         }
     }
