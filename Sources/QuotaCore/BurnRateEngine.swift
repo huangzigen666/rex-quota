@@ -19,6 +19,47 @@ public struct CLIShare: Codable, Equatable, Sendable {
     }
 }
 
+/// Per-CLI local usage breakdown over the last 24h plus its own active burn status.
+public struct CLIUsageDetail: Codable, Equatable, Sendable {
+    public var cli: String
+    public var requestCount: Int
+    public var freshInput: Int
+    public var cacheRead: Int
+    public var cacheWrite: Int
+    public var billableOutput: Int
+    public var cacheHitPercent: Double?
+    public var topProject: String?
+    public var activeRatePerHour: Double
+    public var status: BurnRateStatus
+    public var spike: SpikeAlert?
+
+    public init(
+        cli: String,
+        requestCount: Int,
+        freshInput: Int,
+        cacheRead: Int,
+        cacheWrite: Int,
+        billableOutput: Int,
+        cacheHitPercent: Double?,
+        topProject: String?,
+        activeRatePerHour: Double,
+        status: BurnRateStatus,
+        spike: SpikeAlert?
+    ) {
+        self.cli = cli
+        self.requestCount = requestCount
+        self.freshInput = freshInput
+        self.cacheRead = cacheRead
+        self.cacheWrite = cacheWrite
+        self.billableOutput = billableOutput
+        self.cacheHitPercent = cacheHitPercent
+        self.topProject = topProject
+        self.activeRatePerHour = activeRatePerHour
+        self.status = status
+        self.spike = spike
+    }
+}
+
 public struct BurnRateReport: Codable, Equatable, Sendable {
     public var activeRatePerHour: Double
     public var rate15mPerHour: Double
@@ -26,6 +67,7 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
     public var estimatedTimeToEmpty: TimeInterval?
     public var status: BurnRateStatus
     public var cliShares: [CLIShare]
+    public var cliDetails: [String: CLIUsageDetail]
     public var spike: SpikeAlert?
 
     public init(
@@ -35,6 +77,7 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
         estimatedTimeToEmpty: TimeInterval?,
         status: BurnRateStatus,
         cliShares: [CLIShare],
+        cliDetails: [String: CLIUsageDetail] = [:],
         spike: SpikeAlert?
     ) {
         self.activeRatePerHour = activeRatePerHour
@@ -43,7 +86,22 @@ public struct BurnRateReport: Codable, Equatable, Sendable {
         self.estimatedTimeToEmpty = estimatedTimeToEmpty
         self.status = status
         self.cliShares = cliShares
+        self.cliDetails = cliDetails
         self.spike = spike
+    }
+
+    /// Maps a RexQuota provider ID (`claude`, `codex`, `agy`, `grok`, `deepseek`)
+    /// strictly to its own local CLI detail, returning nil when that provider has
+    /// no local CLI usage in the last 24h.
+    public func detail(forProviderID providerID: String) -> CLIUsageDetail? {
+        switch providerID {
+        case "claude": return cliDetails["claude"]
+        case "codex": return cliDetails["codex"]
+        case "agy": return cliDetails["gemini"]
+        case "grok": return cliDetails["grok_cli"]
+        case "deepseek": return cliDetails["dsh"]
+        default: return cliDetails[providerID]
+        }
     }
 }
 
@@ -67,15 +125,60 @@ public enum BurnRateEngine {
         let rate60 = sum60
         let activeRate = 0.6 * rate15 + 0.4 * rate60
 
-        // Cross-CLI breakdown over last 24h.
+        // Cross-CLI breakdown & per-CLI detail over last 24h.
         let win24h = events.filter { $0.ts > nowTs - 86_400 && $0.ts <= nowTs }
         let total24h = win24h.reduce(0.0) { $0 + $1.weightedUnits }
-        let byCLI = Dictionary(grouping: win24h, by: \.cli)
-        let shares: [CLIShare] = byCLI.map { cli, list in
+        let byCLI24h = Dictionary(grouping: win24h, by: \.cli)
+        let byCLIAll = Dictionary(grouping: events, by: \.cli)
+
+        let shares: [CLIShare] = byCLI24h.map { cli, list in
             let sum = list.reduce(0.0) { $0 + $1.weightedUnits }
             let pct = total24h > 0 ? (sum / total24h) * 100.0 : 0.0
             return CLIShare(cli: cli, weightedUnits: sum, sharePercent: pct)
         }.sorted { $0.weightedUnits != $1.weightedUnits ? $0.weightedUnits > $1.weightedUnits : $0.cli < $1.cli }
+
+        var details: [String: CLIUsageDetail] = [:]
+        for (cli, list24h) in byCLI24h {
+            let fresh = list24h.reduce(0) { $0 + $1.freshInput }
+            let cRead = list24h.reduce(0) { $0 + $1.cacheRead }
+            let cWrite = list24h.reduce(0) { $0 + $1.cacheWrite }
+            let outp = list24h.reduce(0) { $0 + $1.billableOutput }
+            let totalIn = fresh + cRead + cWrite
+            let hitPct: Double? = totalIn > 0 ? (Double(cRead) / Double(totalIn)) * 100.0 : nil
+
+            let byProject = Dictionary(grouping: list24h, by: \.project)
+            let namedProjects = byProject.filter { $0.key != "unknown" && !$0.key.isEmpty }
+            let projectPool = namedProjects.isEmpty ? byProject : namedProjects
+            let topProj = projectPool.max {
+                $0.value.reduce(0.0) { $0 + $1.weightedUnits } < $1.value.reduce(0.0) { $0 + $1.weightedUnits }
+            }?.key
+            let resolvedTopProject = (topProj == nil || topProj == "unknown") ? nil : topProj
+
+            let cliAll = byCLIAll[cli] ?? list24h
+            let c15 = cliAll.filter { $0.ts > nowTs - 900 && $0.ts <= nowTs }.reduce(0.0) { $0 + $1.weightedUnits }
+            let c60 = cliAll.filter { $0.ts > nowTs - 3600 && $0.ts <= nowTs }.reduce(0.0) { $0 + $1.weightedUnits }
+            let cliActive = 0.6 * (c15 * 4.0) + 0.4 * c60
+            let cliSpike = detectSpike(events: cliAll, nowTs: nowTs, hardFloorUnits: hardSpikeFloorUnits)
+            let cliStatus: BurnRateStatus = {
+                if c15 <= 0 { return .idle }
+                if cliSpike != nil { return .burn }
+                return .safe
+            }()
+
+            details[cli] = CLIUsageDetail(
+                cli: cli,
+                requestCount: list24h.count,
+                freshInput: fresh,
+                cacheRead: cRead,
+                cacheWrite: cWrite,
+                billableOutput: outp,
+                cacheHitPercent: hitPct,
+                topProject: resolvedTopProject,
+                activeRatePerHour: cliActive,
+                status: cliStatus,
+                spike: cliSpike
+            )
+        }
 
         let tte: TimeInterval? = {
             guard sum15 > 0, activeRate > 0, let rem = remainingUnits, rem.isFinite, rem >= 0 else { return nil }
@@ -102,6 +205,7 @@ public enum BurnRateEngine {
             estimatedTimeToEmpty: tte,
             status: status,
             cliShares: shares,
+            cliDetails: details,
             spike: spike
         )
     }

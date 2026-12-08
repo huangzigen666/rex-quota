@@ -226,6 +226,11 @@ extension QuotaTests {
         let burstReport = BurnRateEngine.evaluate(events: burstEvents, now: baseNow)
         try expect(burstReport.spike?.reason == .parallelBurst && burstReport.cliShares.count >= 3,
                    "BurnRateEngine must classify 3 concurrent sessions as PARALLEL_BURST")
+        try expect(burstReport.detail(forProviderID: "deepseek")?.cli == "dsh"
+                   && burstReport.detail(forProviderID: "deepseek")?.topProject == "proj2"
+                   && burstReport.detail(forProviderID: "deepseek")?.requestCount == 1
+                   && burstReport.detail(forProviderID: "grok") == nil,
+                   "provider detail mapping must isolate each provider to its own CLI and return nil when unused")
 
         // 9. Zero external side effects: external home snapshot hashes strictly unchanged.
         let extRoot = dir.appendingPathComponent("external_homes", isDirectory: true)

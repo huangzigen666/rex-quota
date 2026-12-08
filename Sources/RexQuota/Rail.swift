@@ -439,8 +439,8 @@ struct RailDetails: View {
                     .font(.system(size: 10)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let report = keyStore?.burnRateReport, (!report.cliShares.isEmpty || report.spike != nil) {
-                localUsageCard(report)
+            if let detail = keyStore?.burnRateReport?.detail(forProviderID: provider.id) {
+                providerLocalUsageCard(detail)
             }
             Rectangle().fill(palette.border).frame(height: 1)
             VStack(alignment: .leading, spacing: 6) {
@@ -501,81 +501,36 @@ struct RailDetails: View {
         }
     }
 
-    private func cliDisplayName(_ cli: String) -> String {
-        switch cli {
-        case "claude": return "Claude"
-        case "codex": return "Codex"
-        case "gemini": return "Gemini"
-        case "opencode": return "OpenCode"
-        case "grok_cli": return "Grok CLI"
-        case "dsh": return "DeepSeek"
-        default: return cli
-        }
-    }
-
-    private func cliColor(_ cli: String) -> Color {
-        switch cli {
-        case "claude": return providerColor("claude", dark: palette.dark)
-        case "codex": return providerColor("codex", dark: palette.dark)
-        case "gemini": return providerColor("agy", dark: palette.dark)
-        case "grok_cli": return providerColor("grok", dark: palette.dark)
-        case "dsh": return providerColor("deepseek", dark: palette.dark)
-        default: return palette.accent
-        }
-    }
-
-    private func burnStatusBadge(_ status: BurnRateStatus) -> (label: String, isWarn: Bool) {
-        switch status {
-        case .burn: return ("消耗偏高", true)
-        case .watch: return ("偏快", true)
-        case .safe: return ("平稳", false)
-        case .idle: return ("静默", false)
-        }
-    }
-
     @ViewBuilder
-    private func localUsageCard(_ report: BurnRateReport) -> some View {
-        let badge = burnStatusBadge(report.status)
-        VStack(alignment: .leading, spacing: 8) {
+    private func providerLocalUsageCard(_ detail: CLIUsageDetail) -> some View {
+        let badge = burnStatusBadge(detail.status)
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text("本机 CLI 消耗 · 近 24h")
+                Text("本机 CLI 用量 · 近 24h")
                     .font(.system(size: 9, weight: .semibold)).tracking(1.0)
                     .foregroundStyle(palette.secondary)
                 Spacer(minLength: 4)
-                Text(badge.label)
-                    .font(.system(size: 9.5, weight: .semibold))
+                Text("\(detail.requestCount) 次 · \(badge.label)")
+                    .font(.system(size: 9.5, weight: .semibold)).monospacedDigit()
                     .foregroundStyle(badge.isWarn ? palette.low : palette.secondary)
             }
-            if !report.cliShares.isEmpty {
-                GeometryReader { proxy in
-                    let totalGap = CGFloat(max(0, report.cliShares.count - 1)) * 1.5
-                    let usableWidth = max(1, proxy.size.width - totalGap)
-                    HStack(spacing: 1.5) {
-                        ForEach(report.cliShares, id: \.cli) { item in
-                            let fraction = max(0.03, item.sharePercent / 100.0)
-                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                .fill(cliColor(item.cli))
-                                .frame(width: max(4, usableWidth * fraction))
-                        }
-                    }
-                }
-                .frame(height: 5)
-                .clipShape(Capsule())
-
-                let legend = report.cliShares.prefix(4).map {
-                    "\(cliDisplayName($0.cli)) \(Int($0.sharePercent.rounded()))%"
-                }.joined(separator: " · ")
-                Text(legend)
-                    .font(.system(size: 10)).monospacedDigit()
+            let cachePart = detail.cacheHitPercent.map { " · 缓存命中 \(Int($0.rounded()))%" } ?? ""
+            Text("净输入 \(compactTokenCount(detail.freshInput)) · 输出 \(compactTokenCount(detail.billableOutput))\(cachePart)")
+                .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                .foregroundStyle(palette.ink.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+            if let project = detail.topProject {
+                Text("主力项目 · \(project)")
+                    .font(.system(size: 10))
                     .foregroundStyle(palette.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
             }
-            if let spike = report.spike {
+            if let spike = detail.spike {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 8.5, weight: .semibold))
-                        Text("近 5m 激增 \(String(format: "%.1f", spike.multiplier))× · \(cliDisplayName(spike.topCLI)) @ \(spike.topProject)")
+                        Text("近 5m 激增 \(String(format: "%.1f", spike.multiplier))× · \(spike.topProject)")
                             .font(.system(size: 10.5, weight: .semibold))
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -591,6 +546,44 @@ struct RailDetails: View {
         .padding(.horizontal, 11).padding(.vertical, 10)
         .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
+}
+
+private func cliDisplayName(_ cli: String) -> String {
+    switch cli {
+    case "claude": return "Claude"
+    case "codex": return "Codex"
+    case "gemini": return "Gemini"
+    case "opencode": return "OpenCode"
+    case "grok_cli": return "Grok CLI"
+    case "dsh": return "DeepSeek"
+    default: return cli
+    }
+}
+
+private func cliColor(_ cli: String, dark: Bool) -> Color {
+    switch cli {
+    case "claude": return providerColor("claude", dark: dark)
+    case "codex": return providerColor("codex", dark: dark)
+    case "gemini": return providerColor("agy", dark: dark)
+    case "grok_cli": return providerColor("grok", dark: dark)
+    case "dsh": return providerColor("deepseek", dark: dark)
+    default: return Palette(dark: dark).accent
+    }
+}
+
+private func burnStatusBadge(_ status: BurnRateStatus) -> (label: String, isWarn: Bool) {
+    switch status {
+    case .burn: return ("消耗偏高", true)
+    case .watch: return ("偏快", true)
+    case .safe: return ("平稳", false)
+    case .idle: return ("静默", false)
+    }
+}
+
+private func compactTokenCount(_ count: Int) -> String {
+    if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000.0) }
+    if count >= 1_000 { return String(format: "%.1fK", Double(count) / 1_000.0) }
+    return "\(count)"
 }
 
 struct RailNode: View {
@@ -696,6 +689,7 @@ struct QuotaRail: View {
                 }.buttonStyle(.plain).help(updates.pending.map { "外观与显示 · 发现新版本 v\($0.manifest.version) 可升级" } ?? "外观与显示")
                     .popover(isPresented: $showOptions, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
                         RailOptions(palette: palette, demo: demo,
+                            burnRateReport: demo ? nil : PanelController.shared.keyStore?.burnRateReport,
                             toggleMode: { showOptions = false; toggleMode?() },
                             toggleTheme: { showOptions = false; toggleTheme?() },
                             pin: { showOptions = false; pin?() },
@@ -725,6 +719,7 @@ struct QuotaRail: View {
 struct RailOptions: View {
     let palette: Palette
     let demo: Bool
+    var burnRateReport: BurnRateReport? = nil
     var toggleMode: () -> Void
     var toggleTheme: () -> Void
     var pin: () -> Void
@@ -745,6 +740,10 @@ struct RailOptions: View {
                         .background(palette.accent.opacity(palette.dark ? 0.16 : 0.10), in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 4)
+            }
+            if let report = burnRateReport, (!report.cliShares.isEmpty || report.spike != nil) {
+                globalCLIOverviewCard(report)
                 Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 4)
             }
             option(demo ? "查看真实数据" : "设计预览", icon: "circle.lefthalf.filled", action: toggleMode)
@@ -798,6 +797,58 @@ struct RailOptions: View {
                 Spacer()
             }.padding(.vertical, 8).padding(.horizontal, 6).contentShape(Rectangle())
         }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func globalCLIOverviewCard(_ report: BurnRateReport) -> some View {
+        let badge = burnStatusBadge(report.status)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("本机跨 CLI · 近 24h")
+                    .font(.system(size: 9, weight: .semibold)).tracking(0.8)
+                    .foregroundStyle(palette.secondary)
+                Spacer(minLength: 4)
+                Text(badge.label)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(badge.isWarn ? palette.low : palette.secondary)
+            }
+            if !report.cliShares.isEmpty {
+                GeometryReader { proxy in
+                    let totalGap = CGFloat(max(0, report.cliShares.count - 1)) * 1.5
+                    let usableWidth = max(1, proxy.size.width - totalGap)
+                    HStack(spacing: 1.5) {
+                        ForEach(report.cliShares, id: \.cli) { item in
+                            let fraction = max(0.03, item.sharePercent / 100.0)
+                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                .fill(cliColor(item.cli, dark: palette.dark))
+                                .frame(width: max(4, usableWidth * fraction))
+                        }
+                    }
+                }
+                .frame(height: 5)
+                .clipShape(Capsule())
+
+                let legend = report.cliShares.prefix(4).map {
+                    "\(cliDisplayName($0.cli)) \(Int($0.sharePercent.rounded()))%"
+                }.joined(separator: " · ")
+                Text(legend)
+                    .font(.system(size: 9.5)).monospacedDigit()
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let spike = report.spike {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 8, weight: .semibold))
+                    Text("5m 激增 \(String(format: "%.1f", spike.multiplier))× · \(cliDisplayName(spike.topCLI)) @ \(spike.topProject)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(palette.low)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 8)
+        .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
