@@ -9,7 +9,7 @@
 | 路径 | 职责边界 | 核心入口 / 文件 |
 |---|---|---|
 | `Sources/QuotaCore/` | 纯业务逻辑层（无 UI/网络副作用）：数据模型、解析、格式化、停靠状态机、低额度触发锁存、余额消耗历史、本地用量 SQLite 与跨 CLI 增量解析、Burn Rate 与爆量归因、更新清单与子进程封装 | `Quota.swift`、`AntigravityQuota.swift`、`Parsing.swift`、`Docking.swift`、`BalanceHistory.swift`、`LocalUsageStore.swift`、`LocalLogAdapters.swift`、`BurnRateEngine.swift`、`UpdateManifest.swift`、`ChildCommand.swift`、`Formatting.swift`、`Links.swift` |
-| `Sources/QuotaRuntime/` | 运行时读取与凭据层：Keychain 静默读写、各 Provider 网络/CLI 拉取、AGY 环境与共享状态接入 | `Providers.swift` |
+| `Sources/QuotaRuntime/` | 运行时读取与凭据层：Keychain 静默读写、各 Provider 网络/CLI 拉取、本机 CLI 日志只读定时扫描、AGY 环境与共享状态接入 | `Providers.swift`、`LocalUsageScanner.swift` |
 | `Sources/RexQuota/` | macOS 桌面与菜单栏 App：状态存储、88 pt 毛玻璃贴边竖条、详情弹层、设置页、登录启动、应用内自更新、预览与 UI 验收入口 | `App.swift`（`@main`）、`Rail.swift`、`Docking.swift`、`Glass.swift`、`Settings.swift`、`UpdateController.swift`、`LoginItemManager.swift`、`Previews.swift`、`AgyUIAcceptance.swift`、`Resources/` |
 | `Sources/QuotaNativeProbe/` | 独立原生探测可执行文件，绕开 GUI 直接验证 `QuotaRuntime` 抓取输出 | `Probe.swift` |
 | `Tests/` | 双栈无框架依赖测试：`QuotaCoreTests/` 与 `QuotaRuntimeChecks/`（Swift 可执行校验目标）；`*.test.mjs`（Node 内建测试）；`fixtures/` 合成样本 | `QuotaCoreTests/QuotaTests.swift`、`QuotaCoreTests/LocalUsageTests.swift`、`QuotaRuntimeChecks/Checks.swift`、`providers.test.mjs`、`cli.test.mjs`、`installer.test.mjs` |

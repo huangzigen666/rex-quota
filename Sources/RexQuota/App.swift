@@ -17,6 +17,7 @@ final class QuotaStore: ObservableObject {
     @Published var automaticUpdates = true { didSet { savePreferences(); UpdateController.shared.automaticUpdatesChanged() } }
     @Published var settingsMessage: String?
     @Published var offlineUIClock: Date?
+    @Published var burnRateReport: BurnRateReport?
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
     var displaySnapshot: QuotaSnapshot { ProcessInfo.processInfo.arguments.contains("--offline-agy") ? snapshot : demo ? demoSnapshot : snapshot }
     @Published private var balanceSeries: DeepSeekBalanceSeries?
@@ -33,6 +34,8 @@ final class QuotaStore: ObservableObject {
     private var ledger = RefreshLedger()
     private var scheduler: Task<Void, Never>?
     private var operation: Task<Void, Never>?
+    private var usageScanTask: Task<Void, Never>?
+    private var lastUsageScanAt: Double = 0
     private var generation = 0
     private var sleeping = false
     private var running = false
@@ -132,6 +135,7 @@ final class QuotaStore: ObservableObject {
     }
     func refresh() {
         begin(ids: QuotaSnapshot.disconnected.providers.map(\.id))
+        scheduleLocalUsageScanIfDue(force: true)
     }
     /// Shows the chosen AGY account immediately from the rows already read, then re-reads.
     func preferAgyAccount(_ id: String) throws {
@@ -149,7 +153,26 @@ final class QuotaStore: ObservableObject {
     func stop() { running = false; stopTasks() }
     func shutdown() async { let pending = operation; stop(); await pending?.value }
     private func stopTasks() {
-        generation += 1; scheduler?.cancel(); scheduler = nil; operation?.cancel(); operation = nil; busy = false
+        generation += 1; scheduler?.cancel(); scheduler = nil; operation?.cancel(); operation = nil
+        usageScanTask?.cancel(); usageScanTask = nil; busy = false
+    }
+    private func scheduleLocalUsageScanIfDue(force: Bool) {
+        guard !demo, !sleeping,
+              !ProcessInfo.processInfo.arguments.contains("--offline-agy"),
+              !ProcessInfo.processInfo.arguments.contains("--render-previews"),
+              usageScanTask == nil else { return }
+        let now = Date()
+        guard force || now.timeIntervalSince1970 - lastUsageScanAt >= 60 else { return }
+        lastUsageScanAt = now.timeIntervalSince1970
+        let scanner = LocalUsageScanner(stateDirectory: stateDirectory)
+        usageScanTask = Task { [weak self] in
+            let report = await Task.detached(priority: .utility) {
+                scanner.scan(now: now)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.burnRateReport = report
+            self.usageScanTask = nil
+        }
     }
     private func modeChanged() {
         stopTasks()
@@ -160,6 +183,7 @@ final class QuotaStore: ObservableObject {
                 guard let self else { return }
                 self.checkAntigravityModelChange()
                 self.begin(ids: self.ledger.ready(at: Date()))
+                self.scheduleLocalUsageScanIfDue(force: false)
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }

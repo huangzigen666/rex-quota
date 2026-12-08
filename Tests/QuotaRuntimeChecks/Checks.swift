@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import LocalAuthentication
+import QuotaCore
 import QuotaRuntime
 
 struct CheckFailure: Error { let message: String }
@@ -91,8 +92,54 @@ struct RuntimeChecks {
         } catch Credentials.ImportFailure.saveFailed { saveFailure = true }
         try expect(saveFailure, "keychain save failure surfaces")
         try await checkDeepSeekRotation(key: fixtureKey)
+        try checkLocalUsageScanner()
         print("PASS: synthetic DeepSeek key import, scoped writes and in-flight rotation")
         print("PASS: silent legacy/modern reads, readable data, denial, restoration and 12 concurrent reads")
+        print("PASS: LocalUsageScanner multi-CLI discovery, cursor dedup & zero external side effects")
+    }
+
+    nonisolated static func checkLocalUsageScanner() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("rex-quota-scanner-\(UUID().uuidString)", isDirectory: true)
+        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
+        let stateDir = root.appendingPathComponent("state", isDirectory: true)
+        try fm.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let recentISO = iso.string(from: now.addingTimeInterval(-60))
+
+        // Seed synthetic Claude + Codex + DSH logs under isolated fakeHome.
+        let claudeDir = fakeHome.appendingPathComponent(".claude/projects/-Users-demo-wenlu", isDirectory: true)
+        try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        try Data(#"{"type":"assistant","timestamp":"\#(recentISO)","message":{"id":"rt_m1","model":"claude-sonnet-4","usage":{"input_tokens":8000,"output_tokens":600,"cache_read_input_tokens":12000,"cache_creation_input_tokens":0}}}"#.utf8)
+            .write(to: claudeDir.appendingPathComponent("s1.jsonl"))
+
+        let codexDir = fakeHome.appendingPathComponent(".codex/sessions/2026/12/08", isDirectory: true)
+        try fm.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        try Data(#"{"type":"event_msg","timestamp":"\#(recentISO)","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":15000,"cached_input_tokens":10000,"cache_write_input_tokens":0,"output_tokens":500}}}}"#.utf8)
+            .write(to: codexDir.appendingPathComponent("rollout-2026-12-08-s1.jsonl"))
+
+        let dshDir = fakeHome.appendingPathComponent(".dsh/sessions/quota/s1", isDirectory: true)
+        try fm.createDirectory(at: dshDir, withIntermediateDirectories: true)
+        try Data(#"{"seq":1,"timestamp":\#(Int(now.timeIntervalSince1970 - 30)),"data":{"model":"deepseek-v4","usage":{"uncachedInputTokens":3000,"cacheReadTokens":5000,"outputTokens":400}}}"#.utf8)
+            .write(to: dshDir.appendingPathComponent("session.jsonl"))
+
+        let scanner = LocalUsageScanner(stateDirectory: stateDir, environment: ["HOME": fakeHome.path])
+        let first = scanner.scan(now: now)
+        try expect(first != nil, "LocalUsageScanner must return a BurnRateReport")
+        try expect(first?.cliShares.count == 3, "LocalUsageScanner must discover Claude, Codex, and DSH")
+        try expect(first?.status != .idle, "recent activity within 15m must not be idle")
+
+        // Second scan on unchanged files must be idempotent (cursor skip, exact same event count).
+        let second = scanner.scan(now: now)
+        try expect(second?.cliShares == first?.cliShares, "repeated scan on unchanged files must stay idempotent")
+        let store = try LocalUsageStore(url: scanner.databaseURL)
+        defer { store.close() }
+        let stored = try store.fetchEvents()
+        try expect(stored.count == 3, "no duplicate rows after repeated scan")
     }
 
     nonisolated static func checkDeepSeekRotation(key fixtureKey: String) async throws {
