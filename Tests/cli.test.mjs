@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { parseArgs, run, VERSION } from '../scripts/quota-cli-lib.mjs';
+import { parseArgs, run, scanLocalUsage, VERSION } from '../scripts/quota-cli-lib.mjs';
 import { doctor, parseAgyUsage, resolveExecutable } from '../scripts/quota-portable.mjs';
 
 const snapshot = (id, extra = {}) => ({
@@ -173,4 +176,104 @@ test('doctor reports the five providers without reading quota', () => {
   assert.equal(typeof report.platform, 'string');
   assert.equal(typeof report.arch, 'string');
   assert.equal(report.providers.find((provider) => provider.id === 'grok').ready, false);
+});
+
+test('parseArgs supports usage --days and rejects invalid days', () => {
+  const def = parseArgs(['usage']);
+  assert.equal(def.command, 'usage');
+  assert.equal(def.days, 7);
+  assert.equal(def.json, false);
+  const custom = parseArgs(['usage', '--days', '14', '--json']);
+  assert.equal(custom.days, 14);
+  assert.equal(custom.json, true);
+  for (const bad of ['0', '31', 'abc']) {
+    assert.throws(() => parseArgs(['usage', '--days', bad]), /--days/);
+  }
+});
+
+test('scanLocalUsage parses multi-CLI fixtures with dedup, cache strip and diagnostics', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rex-quota-usage-node-'));
+  try {
+    const now = new Date();
+    const recentISO = new Date(now.getTime() - 60_000).toISOString();
+
+    // Claude streaming dedup (same message.id keeps max output_tokens)
+    const claudeDir = path.join(tmp, '.claude', 'projects', '-Users-demo-wenlu');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeDir, 's1.jsonl'), [
+      JSON.stringify({ type: 'assistant', timestamp: recentISO, message: { id: 'm1', model: 'claude-sonnet-4', usage: { input_tokens: 1000, output_tokens: 120, cache_read_input_tokens: 4000, cache_creation_input_tokens: 0 } } }),
+      JSON.stringify({ type: 'assistant', timestamp: recentISO, message: { id: 'm1', model: 'claude-sonnet-4', usage: { input_tokens: 1000, output_tokens: 510, cache_read_input_tokens: 4000, cache_creation_input_tokens: 0 } } }),
+    ].join('\n'));
+
+    // Codex fork replay skip + info:null skip + cache strip
+    const codexDir = path.join(tmp, '.codex', 'sessions', '2026', '12', '08');
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.writeFileSync(path.join(codexDir, 'rollout-fork.jsonl'), [
+      JSON.stringify({ type: 'session_meta', payload: { forked_from_id: 'parent' } }),
+      JSON.stringify({ type: 'event_msg', timestamp: recentISO, payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10000, cached_input_tokens: 8000, cache_write_input_tokens: 0, output_tokens: 200 } } } }),
+      JSON.stringify({ type: 'task_started', timestamp: recentISO }),
+      JSON.stringify({ type: 'event_msg', timestamp: recentISO, payload: { type: 'token_count', info: null } }),
+      JSON.stringify({ type: 'event_msg', timestamp: recentISO, payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 15000, cached_input_tokens: 11000, cache_write_input_tokens: 500, output_tokens: 600 } } } }),
+    ].join('\n'));
+
+    // Grok Build CLI turn_completed (reasoningTokens not double-counted)
+    const grokDir = path.join(tmp, '.grok', 'sessions', 'proj-a', 'g1');
+    fs.mkdirSync(grokDir, { recursive: true });
+    fs.writeFileSync(path.join(grokDir, 'updates.jsonl'), JSON.stringify({
+      timestamp: Math.floor(now.getTime() / 1000) - 30,
+      method: '_x.ai/session/update',
+      params: { update: { sessionUpdate: 'turn_completed', prompt_id: 'p1', usage: { modelUsage: { 'grok-4.7': { inputTokens: 10000, cachedReadTokens: 7000, cacheCreationTokens: 500, outputTokens: 300, reasoningTokens: 200, costUsdTicks: 1000000 } } } } },
+    }));
+
+    // DeepSeek Harness newest generation only + torn tail
+    const dshDir = path.join(tmp, '.dsh', 'sessions', 'quota', 'd1');
+    fs.mkdirSync(dshDir, { recursive: true });
+    fs.writeFileSync(path.join(dshDir, 'session.jsonl'), JSON.stringify({ seq: 1, timestamp: Math.floor(now.getTime() / 1000) - 30, data: { usage: { uncachedInputTokens: 99999, outputTokens: 99999 } } }));
+    fs.writeFileSync(path.join(dshDir, 'session.v2.jsonl'), [
+      JSON.stringify({ seq: 1, timestamp: Math.floor(now.getTime() / 1000) - 30, data: { model: 'deepseek-v4', usage: { uncachedInputTokens: 2000, cacheReadTokens: 6000, outputTokens: 400 } } }),
+      '{"seq":2,"data":{"usag',
+    ].join('\n'));
+
+    const result = await scanLocalUsage({ env: { HOME: tmp }, now, lookbackDays: 7 });
+    assert.equal(result.report.totalRequests24h, 4);
+    assert.equal(result.report.totalFreshInput24h, 1000 + 1500 + 2500 + 2000);
+    assert.equal(result.report.totalOutput24h, 510 + 400 + 300 + 400);
+    assert.equal(result.report.dailyTrend7d.length, 7);
+    assert.equal(result.diagnostics.length, 6);
+    assert.equal(result.diagnostics.find((d) => d.cli === 'claude').events24h, 1);
+    assert.equal(result.diagnostics.find((d) => d.cli === 'codex').events24h, 1);
+    assert.equal(result.diagnostics.find((d) => d.cli === 'grok_cli').events24h, 1);
+    assert.equal(result.diagnostics.find((d) => d.cli === 'dsh').events24h, 1);
+    assert.equal(result.diagnostics.find((d) => d.cli === 'opencode').exists, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('run usage outputs JSON and human summary', async () => {
+  const stub = async () => ({
+    generatedAt: 1000,
+    lookbackDays: 7,
+    report: {
+      activeRatePerHour: 0, rate15mPerHour: 0, rate60mPerHour: 0, status: 'idle',
+      cliShares: [{ cli: 'gemini', weightedUnits: 1000, sharePercent: 100 }],
+      totalRequests24h: 3, totalFreshInput24h: 12000, totalCacheRead24h: 8000, totalCacheWrite24h: 0, totalOutput24h: 1500,
+      overallCacheHitPercent: 40,
+      topProjects24h: [{ project: 'wenlu', cli: 'gemini', weightedUnits: 1000, requestCount: 3 }],
+      dailyTrend7d: [{ dayLabel: '今', weightedUnits: 1000, requestCount: 3, isToday: true }],
+      spike: null,
+    },
+    diagnostics: [{ cli: 'gemini', displayName: 'Gemini CLI', rootPath: '~/.gemini/tmp', exists: true, recentFileCount: 2, events24h: 3, events7d: 10 }],
+  });
+  const jsonLines = [];
+  assert.equal(await run(['usage', '--json'], { stdout: (l) => jsonLines.push(l), usageScanner: stub }), 0);
+  const parsed = JSON.parse(jsonLines.join('\n'));
+  assert.equal(parsed.report.totalRequests24h, 3);
+
+  const humanLines = [];
+  assert.equal(await run(['usage'], { stdout: (l) => humanLines.push(l), usageScanner: stub }), 0);
+  const text = humanLines.join('\n');
+  assert.match(text, /12\.0K/);
+  assert.match(text, /Gemini 100%/);
+  assert.match(text, /Gemini CLI: 24h 3次 \/ 7d 10次/);
 });

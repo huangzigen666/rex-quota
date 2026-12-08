@@ -1,8 +1,9 @@
-// Cross-platform CLI: `quota read` and `quota doctor`.
+// Cross-platform CLI: `quota read`, `quota usage`, and `quota doctor`.
 // The entry point (quota-cli.mjs) is a thin wrapper so tests can import run()
 // without executing the CLI or touching the network.
 
 import { createReaders, doctor as doctorReport, PROVIDER_IDS, readAll } from './quota-portable.mjs';
+import { formatUsageReport, scanLocalUsage } from './quota-usage-portable.mjs';
 
 export const VERSION = '0.1.0';
 
@@ -10,6 +11,7 @@ export const HELP = `quota — 余量跨平台 CLI（phase 1）
 
 用法:
   quota read [--all | --provider <id> ...] [--json]
+  quota usage [--days <1-30>] [--json]
   quota doctor [--json]
   quota version
   quota help
@@ -18,11 +20,12 @@ provider: ${PROVIDER_IDS.join(' | ')}
 
 说明:
   read     只读本机 CLI / 凭据，输出与 macOS「余量」快照同构的 JSON
+  usage    只读扫描本机 6 端 CLI 日志，输出近 24h 用量、7 天趋势与诊断
   doctor   检查本机 CLI、凭据与运行环境，不读取额度
   --json   机器可读输出（stdout 只有 JSON）
 `;
 
-const COMMANDS = new Set(['read', 'doctor', 'version', 'help']);
+const COMMANDS = new Set(['read', 'usage', 'doctor', 'version', 'help']);
 
 function usageError(message) {
   const error = new Error(message);
@@ -50,6 +53,13 @@ export function parseArgs(argv) {
       if (!PROVIDER_IDS.includes(value)) throw usageError(`未知 provider: ${value}`);
       if (!args.providers.includes(value)) args.providers.push(value);
       index += 2;
+    } else if (token === '--days') {
+      const value = argv[index + 1];
+      if (!value || !/^\d+$/.test(value)) throw usageError('--days 需要 1 到 30 之间的整数');
+      const parsed = Number(value);
+      if (parsed < 1 || parsed > 30) throw usageError('--days 需要 1 到 30 之间的整数');
+      args.days = parsed;
+      index += 2;
     } else if (token === '--help' || token === '-h') {
       args.help = true;
       index += 1;
@@ -61,6 +71,7 @@ export function parseArgs(argv) {
     }
   }
   if (args.command === 'read' && args.providers.length === 0) args.providers = [...PROVIDER_IDS];
+  if (args.command === 'usage' && args.days == null) args.days = 7;
   return args;
 }
 
@@ -85,7 +96,13 @@ async function collect(ids, { env, readers }) {
   return { generatedAt: Date.now() / 1000, providers: values.filter(Boolean) };
 }
 
-export async function run(argv, { env = process.env, stdout = (line) => console.log(line), stderr = (line) => console.error(line), readers = null } = {}) {
+export async function run(argv, {
+  env = process.env,
+  stdout = (line) => console.log(line),
+  stderr = (line) => console.error(line),
+  readers = null,
+  usageScanner = null,
+} = {}) {
   let args;
   try {
     args = parseArgs(argv);
@@ -103,6 +120,12 @@ export async function run(argv, { env = process.env, stdout = (line) => console.
     stdout(`quota ${VERSION} (${process.platform}/${process.arch}) · ${runtime}`);
     return 0;
   }
+  if (args.command === 'usage') {
+    const scanner = usageScanner ?? ((opts) => scanLocalUsage(opts));
+    const result = await scanner({ env, lookbackDays: args.days });
+    stdout(args.json ? JSON.stringify(result, null, 2) : formatUsageReport(result));
+    return 0;
+  }
   if (args.command === 'doctor') {
     const report = doctorReport({ env });
     stdout(args.json ? JSON.stringify(report, null, 2) : [...report.providers.map((p) => `${p.id.padEnd(9)} ${p.ready ? 'ready' : 'not-ready'}${p.executable ? ' · ' + p.executable : ''}${p.credential ? ' · credential' : ''}`), `${report.platform}/${report.arch} · ${report.runtime}`].join('\n'));
@@ -118,6 +141,5 @@ export async function run(argv, { env = process.env, stdout = (line) => console.
   return 0;
 }
 
-
 // Keeping these in the module makes them easy to exercise in tests.
-export { createReaders, readAll };
+export { createReaders, readAll, scanLocalUsage };
