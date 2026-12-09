@@ -30,8 +30,8 @@ struct AppSettings: View {
                         Text(message).font(.system(size: 10)).foregroundStyle(palette.low).fixedSize(horizontal: false, vertical: true)
                     }
                     Rectangle().fill(palette.border).frame(height: 1)
-                    Toggle("竖条隐藏未接入的服务", isOn: $store.hideDisconnected).toggleStyle(.switch)
-                    Text("隐藏尚未连接或待验证的服务图标，让桌面竖条更精简；仍可在下方列表查看全部来源。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                    Toggle("竖条自动隐藏未接入的服务", isOn: $store.hideDisconnected).toggleStyle(.switch)
+                    Text("仅自动展示已连接、近期有活跃调用或触发告警的服务；可在下方对每家单独设为「置顶 / 自动 / 隐藏」，或在竖条图标上右键切换。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
                     Rectangle().fill(palette.border).frame(height: 1)
                     Toggle("自动更新", isOn: $store.automaticUpdates).toggleStyle(.switch)
                     Text("自动检查并下载新版本；退出余量时安装，不在工作时强制重启。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
@@ -59,17 +59,31 @@ struct AppSettings: View {
                     Text("只读取额度，不发送模型任务。未接通的来源不会显示假百分比。").font(.system(size: 10)).foregroundStyle(palette.secondary)
                 }
                 VStack(spacing: 0) {
-                    ForEach(store.snapshot.providers) { provider in
+                    ForEach(Array(store.snapshot.providers.enumerated()), id: \.element.id) { idx, provider in
                         HStack(spacing: 12) {
                             AgentGlyph(id: provider.id, color: providerColor(provider.id))
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(provider.name).font(.system(size: 12, weight: .medium))
+                                HStack(spacing: 6) {
+                                    Text(provider.name).font(.system(size: 12, weight: .medium))
+                                    Text(railStatus(provider, now: Date())).font(.system(size: 9)).foregroundStyle(palette.secondary)
+                                }
                                 Text(provider.refreshIssue ?? provider.note).font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 8)
-                            Text(railStatus(provider, now: Date())).font(.system(size: 9)).foregroundStyle(palette.secondary)
+                            Picker("", selection: Binding(
+                                get: { store.visibilityMode(for: provider.id) },
+                                set: { store.setVisibilityMode($0, for: provider.id) }
+                            )) {
+                                ForEach(ProviderVisibilityMode.allCases, id: \.self) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .frame(width: 118)
                         }.padding(.vertical, 10)
-                        if provider.id != "deepseek" { Rectangle().fill(palette.border).frame(height: 1) }
+                        if idx + 1 < store.snapshot.providers.count { Rectangle().fill(palette.border).frame(height: 1) }
                     }
                 }.padding(.horizontal, 14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
 

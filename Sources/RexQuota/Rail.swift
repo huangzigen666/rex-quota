@@ -599,6 +599,8 @@ struct RailNode: View {
     let provider: ProviderSnapshot
     let now: Date
     let palette: Palette
+    var visibilityMode: ProviderVisibilityMode = .auto
+    var onSetVisibility: ((ProviderVisibilityMode) -> Void)? = nil
     @State private var hovering = false
     @State private var showDetails = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -636,6 +638,26 @@ struct RailNode: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
             .help("\(provider.name) · \(remainingText(provider, now: now)) · \(railStatus(provider, now: now))\(helpSuffix)，点击查看详情")
             .accessibilityLabel("\(provider.name)，\(remainingText(provider, now: now))，\(compactPeriod(provider, now: now))，\(railStatus(provider, now: now))\(accessibilitySuffix)")
+            .contextMenu {
+                if let onSetVisibility {
+                    Button {
+                        onSetVisibility(.pinned)
+                    } label: {
+                        Label(visibilityMode == .pinned ? "已置顶" : "置顶此服务", systemImage: visibilityMode == .pinned ? "checkmark" : "pin")
+                    }
+                    Button {
+                        onSetVisibility(.auto)
+                    } label: {
+                        Label(visibilityMode == .auto ? "当前：自动显隐" : "自动显隐", systemImage: visibilityMode == .auto ? "checkmark" : "sparkles")
+                    }
+                    Divider()
+                    Button {
+                        onSetVisibility(.hidden)
+                    } label: {
+                        Label("隐藏此服务", systemImage: "eye.slash")
+                    }
+                }
+            }
             .popover(isPresented: $showDetails, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
                 RailDetails(provider: provider, keyStore: PanelController.shared.keyStore, now: now, palette: palette)
             }
@@ -651,6 +673,8 @@ struct QuotaRail: View {
     var busy = false
     var message: String? = nil
     var hideDisconnected = false
+    var providerVisibility: [String: ProviderVisibilityMode] = [:]
+    var setProviderVisibility: ((String, ProviderVisibilityMode) -> Void)? = nil
     var kernelSnapshot: KernelHUDSnapshot? = nil
     var kernelCanMutate = false
     var resetKernelBreaker: (() -> Void)? = nil
@@ -678,10 +702,23 @@ struct QuotaRail: View {
     private var hasSpike: Bool { burnReport?.spike != nil }
     private var hasHeaderAlert: Bool { hasSpike || (kernelBadges?.hasAlert == true) }
     private var visibleProviders: [ProviderSnapshot] {
-        guard hideDisconnected && !demo && !previewSolid else { return snapshot.providers }
-        let disconnected: Set<String> = ["NOT_CONNECTED", "UNSUPPORTED", "NEEDS_AUTH", "BLOCKED_INPUT", "BLOCKED_PERMISSION"]
-        let active = snapshot.providers.filter { !(disconnected.contains($0.status) && $0.observedAt == nil) }
-        return active.isEmpty ? snapshot.providers : active
+        guard !demo && !previewSolid else { return snapshot.providers }
+        var recentActive = Set<String>()
+        if let report = burnReport {
+            for provider in snapshot.providers {
+                if let detail = report.detail(forProviderID: provider.id), detail.requestCount > 0 {
+                    recentActive.insert(provider.id)
+                }
+            }
+        }
+        let alertIDs = Set(effectiveKernelSnapshot?.breakers.openProviders ?? [])
+        return ProviderVisibilityPolicy.resolveVisibleProviders(
+            snapshot.providers,
+            modes: providerVisibility,
+            autoHideDisconnected: hideDisconnected,
+            recentActiveProviderIDs: recentActive,
+            alertProviderIDs: alertIDs
+        )
     }
     // Only a failed read raises the aggregate state; a bucket that is merely due for its next read keeps its value.
     private var hasRefreshIssue: Bool { snapshot.providers.contains { $0.refreshIssue != nil } }
@@ -719,7 +756,17 @@ struct QuotaRail: View {
                 }
             }.frame(height: 20).help(demo ? "设计预览 · 以下均为演示数据" : "拖拽移动竖条；点击右侧图标查看本机 CLI 与内核总览")
             VStack(spacing: 3) {
-                ForEach(visibleProviders) { RailNode(provider: $0, now: now, palette: palette) }
+                ForEach(visibleProviders) { provider in
+                    RailNode(
+                        provider: provider,
+                        now: now,
+                        palette: palette,
+                        visibilityMode: providerVisibility[provider.id] ?? .auto,
+                        onSetVisibility: (demo || previewSolid) ? nil : setProviderVisibility.map { handler in
+                            { mode in handler(provider.id, mode) }
+                        }
+                    )
+                }
             }
             if let kb = kernelBadges, let pill = kb.primaryPill {
                 Button { showGlobalUsage.toggle() } label: {

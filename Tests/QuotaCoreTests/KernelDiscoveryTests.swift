@@ -486,5 +486,55 @@ extension QuotaTests {
             fullBridgeSnap.convergedAgyProviderSnapshot(configuredModel: "gemini-4-hydrogen-medium", now: staleNow) == nil,
             "stale full_bridge AGY observation (>120s) must not converge directly"
         )
+
+        // 10. Provider 3-state visibility policy (pinned / auto / hidden + activity & alert surfacing + empty fallback).
+        let pClaude = ProviderSnapshot(id: "claude", name: "Claude", status: "LIVE", source: "oauth", observedAt: 1765280000.0, note: "", windows: [])
+        let pCodex = ProviderSnapshot(id: "codex", name: "Codex", status: "NOT_CONNECTED", source: "", observedAt: nil, note: "", windows: [])
+        let pAgy = ProviderSnapshot(id: "agy", name: "Antigravity", status: "LIVE", source: "sidecar", observedAt: 1765280000.0, note: "", windows: [])
+        let pGrok = ProviderSnapshot(id: "grok", name: "Grok", status: "NEEDS_AUTH", source: "", observedAt: nil, note: "", windows: [])
+        let pDeepSeek = ProviderSnapshot(id: "deepseek", name: "DeepSeek", status: "NOT_CONNECTED", source: "", observedAt: nil, note: "", windows: [])
+        let allProviders = [pClaude, pCodex, pAgy, pGrok, pDeepSeek]
+
+        // Default auto-hide hides disconnected providers with no observation.
+        let autoDefault = ProviderVisibilityPolicy.resolveVisibleProviders(
+            allProviders,
+            modes: [:],
+            autoHideDisconnected: true
+        )
+        try expect(autoDefault.map(\.id) == ["claude", "agy"], "auto-hide must keep only active/observed providers by default")
+
+        // Pinned providers sort first (even if disconnected); hidden providers stay excluded (even if LIVE).
+        let pinnedAndHidden = ProviderVisibilityPolicy.resolveVisibleProviders(
+            allProviders,
+            modes: ["deepseek": .pinned, "claude": .hidden],
+            autoHideDisconnected: true
+        )
+        try expect(pinnedAndHidden.map(\.id) == ["deepseek", "agy"], "pinned provider must sort first and hidden provider must be excluded")
+
+        // Disconnected provider with recent 24h CLI activity or open circuit breaker must surface in auto mode.
+        let surfaced = ProviderVisibilityPolicy.resolveVisibleProviders(
+            allProviders,
+            modes: [:],
+            autoHideDisconnected: true,
+            recentActiveProviderIDs: ["codex"],
+            alertProviderIDs: ["grok"]
+        )
+        try expect(surfaced.map(\.id) == ["claude", "codex", "agy", "grok"], "recent activity and breaker alerts must surface auto providers")
+
+        // Empty-rail guardrail: if all providers are disconnected (none pinned), fall back to non-hidden providers; if all hidden, fall back to all.
+        let disconnectedOnly = [pCodex, pGrok, pDeepSeek]
+        let fallbackNonHidden = ProviderVisibilityPolicy.resolveVisibleProviders(
+            disconnectedOnly,
+            modes: ["grok": .hidden],
+            autoHideDisconnected: true
+        )
+        try expect(fallbackNonHidden.map(\.id) == ["codex", "deepseek"], "empty-rail guardrail must fall back to non-hidden providers")
+
+        let fallbackAllHidden = ProviderVisibilityPolicy.resolveVisibleProviders(
+            [pCodex, pGrok],
+            modes: ["codex": .hidden, "grok": .hidden],
+            autoHideDisconnected: true
+        )
+        try expect(fallbackAllHidden.map(\.id) == ["codex", "grok"], "guardrail must fall back to full list when every provider is hidden")
     }
 }
