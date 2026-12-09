@@ -750,6 +750,16 @@ struct QuotaTests {
             }
             return
         }
+        if arguments.contains("--kernel-regression") {
+            do {
+                try await checks.testKernelDiscoveryAndSidecarContract()
+                print("PASS: KernelDiscoveryClient loopback guard, Schema v2 HUD snapshot decode, ProviderSnapshot bridge, sidecar fallback, schema downgrade guard, and live clhub upgrade handoff.")
+            } catch let error as CheckFailure {
+                print("FAIL: \(error.message)")
+                exit(1)
+            }
+            return
+        }
         if let index = arguments.firstIndex(of: "--agy-parity"), arguments.indices.contains(index + 1) {
             let data = try Data(contentsOf: URL(fileURLWithPath: arguments[index + 1]))
             do {
@@ -798,6 +808,7 @@ struct QuotaTests {
         try checks.testAgySharedSnapshotAndRotationSummary()
         try checks.testAgySameAccountTransientFailureRetentionAndBackoff()
         try checks.testLocalUsageAndBurnRate()
-        print("29 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account/shared-snapshot/rotation/transient-retention, untouched groups, preferred account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport, local usage store/7 adapters/burn rate/spike attribution).")
+        try await checks.testKernelDiscoveryAndSidecarContract()
+        print("30 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account/shared-snapshot/rotation/transient-retention, untouched groups, preferred account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport, local usage store/7 adapters/burn rate/spike attribution, kernel discovery & readonly sidecar contract).")
     }
 }

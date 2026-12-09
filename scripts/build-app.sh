@@ -91,6 +91,7 @@ zsh "$task_root/scripts/build-icons.sh"
 cp "$task_root/artifacts/icons/AppIcon.icns" "$task_bundle/Contents/Resources/AppIcon.icns"
 cp Sources/RexQuota/Resources/*.png "$task_bundle/Contents/Resources/"
 zsh "$task_root/scripts/bundle-installer.sh" "$task_bundle"
+zsh "$task_root/scripts/bundle-sidecar.sh" "$task_bundle"
 
 identity="$(zsh "$task_root/scripts/signing-identity.sh")"
 if [[ -n "$identity" ]]; then

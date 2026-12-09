@@ -5,6 +5,7 @@ evidence/*.jsonl
 evidence/*.log
 *.DS_Store
 .build-universal/
+.cache/
 dist/
 output/
 # Local account-derived evidence and recovered private review transcripts.

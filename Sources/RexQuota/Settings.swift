@@ -75,6 +75,30 @@ struct AppSettings: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline) {
+                        Text("内核引擎（自动发现）").font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        Button("重新探测") { store.refreshKernelNow() }
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(store.kernelState.isFullBridge ? Color.green : (store.kernelState.isSidecar ? palette.accent : palette.secondary.opacity(0.4)))
+                            .frame(width: 7, height: 7)
+                        Text(store.kernelState.title).font(.system(size: 11, weight: .medium))
+                        Spacer(minLength: 6)
+                        Text(store.kernelState.badgeText)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(store.kernelState.canMutate ? Color.green : palette.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(palette.inset, in: Capsule())
+                    }
+                    Text(store.kernelState.subtitle)
+                        .font(.system(size: 10)).foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.padding(14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
                         Text("本机 CLI 日志扫描（只读）").font(.system(size: 12, weight: .semibold))
                         Spacer()
                         Button("立即扫描") { store.scanLocalUsageNow() }

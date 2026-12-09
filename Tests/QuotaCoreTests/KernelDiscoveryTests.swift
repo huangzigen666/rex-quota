@@ -1,0 +1,241 @@
+import Foundation
+import QuotaCore
+
+private final class MockKernelTransport: KernelHTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var responses: [String: Result<(Data, Int), Error>] = [:]
+    private(set) var requestedURLs: [String] = []
+
+    func setResponse(for url: URL, data: Data, status: Int = 200) {
+        lock.lock()
+        responses[url.absoluteString] = .success((data, status))
+        lock.unlock()
+    }
+
+    func get(url: URL, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int) {
+        let entry = lock.withLock {
+            requestedURLs.append(url.absoluteString)
+            return responses[url.absoluteString]
+        }
+        guard let entry else {
+            throw URLError(.cannotConnectToHost)
+        }
+        return try entry.get()
+    }
+}
+
+private final class MockSidecarHandle: ManagedSidecarHandle, @unchecked Sendable {
+    let handshake: SidecarHandshake
+    private let lock = NSLock()
+    private var running = true
+    private(set) var stopCount = 0
+
+    init(handshake: SidecarHandshake) {
+        self.handshake = handshake
+    }
+
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running
+    }
+
+    func stop() {
+        lock.lock()
+        running = false
+        stopCount += 1
+        lock.unlock()
+    }
+}
+
+private final class MockSidecarLauncher: SidecarLauncher, @unchecked Sendable {
+    private let lock = NSLock()
+    private let handshake: SidecarHandshake
+    private(set) var launchCount = 0
+    private(set) var lastHandle: MockSidecarHandle?
+
+    init(handshake: SidecarHandshake) {
+        self.handshake = handshake
+    }
+
+    func launch() async throws -> any ManagedSidecarHandle {
+        lock.withLock {
+            launchCount += 1
+            let handle = MockSidecarHandle(handshake: handshake)
+            lastHandle = handle
+            return handle
+        }
+    }
+}
+
+extension QuotaTests {
+    private func makeTestURL(scheme: String = "http", host: String, port: Int? = nil, path: String) -> URL {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = host
+        components.port = port
+        components.path = path
+        return components.url!
+    }
+
+    func testKernelDiscoveryAndSidecarContract() async throws {
+        // 0. Default external ports must prioritize bridge.py's real DEFAULT_PORT (58488) and honor CLHUB_BRIDGE_PORT.
+        let defaultPorts = KernelDiscoveryClient.defaultExternalPorts(environment: [:])
+        try expect(defaultPorts == [58488, 18442], "defaultExternalPorts must prioritize 58488 before 18442")
+        let customPorts = KernelDiscoveryClient.defaultExternalPorts(environment: ["CLHUB_BRIDGE_PORT": "59999"])
+        try expect(customPorts == [59999, 58488, 18442], "CLHUB_BRIDGE_PORT must take precedence")
+
+        // 1. Loopback security guard must reject non-loopback URLs.
+        try expect(LoopbackURLSessionTransport.isLoopback(makeTestURL(host: "127.0.0.1", port: 18442, path: "/health")), "127.0.0.1 must be allowed")
+        try expect(LoopbackURLSessionTransport.isLoopback(makeTestURL(host: "localhost", port: 18442, path: "/health")), "localhost must be allowed")
+        try expect(!LoopbackURLSessionTransport.isLoopback(makeTestURL(host: "remote.invalid", path: "/health")), "remote host must be rejected")
+        try expect(!LoopbackURLSessionTransport.isLoopback(makeTestURL(host: "192.168.1.10", port: 18442, path: "/health")), "LAN IP must be rejected")
+
+        // 2. Schema v2 HUD snapshot decoding + conversion to native ProviderSnapshot.
+        let snapshotJSON = """
+        {
+          "schema_version": 2,
+          "generated_at": 1765280100.0,
+          "kernel": {
+            "mode": "readonly_sidecar",
+            "pid": 4242,
+            "version": "0.8.0",
+            "active_requests": 0,
+            "warm_pool_hit_rate": 0.0,
+            "capabilities": ["quota_probes", "burn_rate", "ledger_readonly"]
+          },
+          "providers": [
+            {
+              "id": "agy",
+              "name": "Antigravity",
+              "status": "LIVE",
+              "source": "sidecar:agy-snapshot",
+              "observed_at": 1765280000.0,
+              "primary_window_id": null,
+              "balance": null,
+              "currency": null,
+              "refresh_issue": null,
+              "windows": [
+                {
+                  "id": "gemini-weekly",
+                  "bucket_id": "gemini-weekly",
+                  "group_name": "Gemini Models",
+                  "label": "Gemini Models · weekly",
+                  "remaining_percent": 64.0,
+                  "window_minutes": 10080,
+                  "resets_at": 1765884800.0,
+                  "disabled": false,
+                  "raw_period": "weekly"
+                }
+              ],
+              "agy": {
+                "active_account": "account2",
+                "configured_model": null,
+                "accounts": [
+                  {
+                    "id": "account2",
+                    "status": "LIVE",
+                    "is_active": true,
+                    "disabled": false,
+                    "note": "备用号",
+                    "cooling_models": {},
+                    "windows": [
+                      {
+                        "id": "gemini-weekly",
+                        "bucket_id": "gemini-weekly",
+                        "group_name": "Gemini Models",
+                        "label": "Gemini Models · weekly",
+                        "remaining_percent": 64.0,
+                        "window_minutes": 10080,
+                        "resets_at": 1765884800.0,
+                        "disabled": false,
+                        "raw_period": "weekly"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "burn_rate": {
+            "active_rate_per_hour": 12500.0,
+            "rate_15m_per_hour": 15000.0,
+            "rate_60m_per_hour": 8750.0,
+            "status": "safe",
+            "overall_cache_hit_percent": 82.4,
+            "total_requests_24h": 42,
+            "top_projects_24h": [
+              {"project": "rex-quota", "cli": "clhub", "weighted_units": 90000.0, "request_count": 12}
+            ]
+          },
+          "budget": {
+            "active": false,
+            "daily_usd": null,
+            "daily_spent_24h_usd": 0.0,
+            "daily_warning": false,
+            "daily_exceeded": false,
+            "action": "downgrade",
+            "warn_pct": 80
+          },
+          "breakers": {
+            "open_count": 0,
+            "open_providers": []
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(KernelHUDSnapshot.self, from: Data(snapshotJSON.utf8))
+        try expect(decoded.schemaVersion == 2 && decoded.kernel.mode == .readonlySidecar, "schema v2 header decoded")
+        try expect(decoded.burnRate.overallCacheHitPercent == 82.4 && decoded.burnRate.topProjects24h.count == 1, "burn rate summary decoded")
+        let nativeProvider = decoded.providers[0].toProviderSnapshot()
+        try expect(nativeProvider.id == "agy" && nativeProvider.status == "LIVE", "provider converted to native ProviderSnapshot")
+        try expect(nativeProvider.windows.first?.remainingPercent == 64.0, "window remaining_percent preserved")
+        try expect(nativeProvider.agyActiveAccount == "account2" && nativeProvider.agyAccounts?.first?.labelNote == "备用号", "AGY multi-account metadata preserved")
+
+        // 3. Auto-discovery fallback: external clhub absent -> launch frozen read-only sidecar.
+        let transport = MockKernelTransport()
+        let sidecarHandshake = SidecarHandshake(
+            status: "ready",
+            mode: .readonlySidecar,
+            port: 54321,
+            token: "tok_sidecar",
+            pid: 9001,
+            version: "0.8.0",
+            schemaVersion: 2,
+            capabilities: ["quota_probes", "burn_rate", "ledger_readonly"]
+        )
+        let launcher = MockSidecarLauncher(handshake: sidecarHandshake)
+        let client = KernelDiscoveryClient(
+            externalPorts: [18442],
+            minSchemaVersion: 2,
+            transport: transport,
+            launcher: launcher
+        )
+
+        let ep1 = try await client.discoverOrStart()
+        try expect(ep1.isManagedSidecar && ep1.mode == .readonlySidecar && !ep1.canMutate, "must fall back to readonly sidecar when clhub is absent")
+        try expect(launcher.launchCount == 1, "sidecar must be launched once")
+
+        // Fetch snapshot via managed sidecar endpoint.
+        let sidecarSnapURL = makeTestURL(host: "127.0.0.1", port: 54321, path: "/v1/hud/snapshot")
+        transport.setResponse(for: sidecarSnapURL, data: Data(snapshotJSON.utf8))
+        let fetched = try await client.fetchSnapshot(from: ep1)
+        try expect(fetched.providers.count == 1 && fetched.providers[0].id == "agy", "snapshot fetched cleanly from sidecar")
+
+        // 4. Incompatible external clhub (schema_version 1) must be ignored in favor of healthy sidecar.
+        let oldClhubHealth = #"{"status":"ok","mode":"full_bridge","version":"0.7.0","schema_version":1,"pid":1001,"capabilities":["control_mutations"]}"#
+        let sidecarHealth = #"{"status":"clhub_sidecar","mode":"readonly_sidecar","version":"0.8.0","schema_version":2,"pid":9001,"capabilities":["quota_probes","burn_rate","ledger_readonly"]}"#
+        let extHealthURL = makeTestURL(host: "127.0.0.1", port: 18442, path: "/health")
+        let sidecarHealthURL = makeTestURL(host: "127.0.0.1", port: 54321, path: "/health")
+        transport.setResponse(for: extHealthURL, data: Data(oldClhubHealth.utf8))
+        transport.setResponse(for: sidecarHealthURL, data: Data(sidecarHealth.utf8))
+        let ep2 = try await client.discoverOrStart()
+        try expect(ep2.isManagedSidecar && launcher.launchCount == 1, "incompatible external schema v1 must keep reusing existing healthy sidecar")
+
+        // 5. External full clhub (schema_version 2 + control_mutations) comes online -> auto-upgrade & stop sidecar.
+        let newClhubHealth = #"{"status":"ok","mode":"full_bridge","version":"0.9.0","schema_version":2,"pid":2002,"capabilities":["quota_probes","burn_rate","ledger_readonly","control_mutations"]}"#
+        transport.setResponse(for: extHealthURL, data: Data(newClhubHealth.utf8))
+        let ep3 = try await client.discoverOrStart()
+        try expect(!ep3.isManagedSidecar && ep3.mode == .fullBridge && ep3.canMutate, "compatible external clhub must take over with control_mutations")
+        try expect(launcher.lastHandle?.stopCount == 1 && launcher.lastHandle?.isRunning == false, "upgrading to external clhub must cleanly stop managed sidecar")
+    }
+}

@@ -93,9 +93,81 @@ struct RuntimeChecks {
         try expect(saveFailure, "keychain save failure surfaces")
         try await checkDeepSeekRotation(key: fixtureKey)
         try checkLocalUsageScanner()
+        try await checkKernelBridgeCoordinator()
         print("PASS: synthetic DeepSeek key import, scoped writes and in-flight rotation")
         print("PASS: silent legacy/modern reads, readable data, denial, restoration and 12 concurrent reads")
         print("PASS: LocalUsageScanner multi-CLI discovery, cursor dedup & zero external side effects")
+        print("PASS: KernelBridgeCoordinator sidecar fallback, live clhub upgrade & clean shutdown")
+    }
+
+    nonisolated static func checkKernelBridgeCoordinator() async throws {
+        final class StubTransport: KernelHTTPTransport, @unchecked Sendable {
+            let lock = NSLock()
+            var map: [String: Data] = [:]
+            func get(url: URL, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int) {
+                let data = lock.withLock { map[url.absoluteString] }
+                guard let data else { throw URLError(.cannotConnectToHost) }
+                return (data, 200)
+            }
+        }
+        final class StubHandle: ManagedSidecarHandle, @unchecked Sendable {
+            let handshake: SidecarHandshake
+            let lock = NSLock()
+            var running = true
+            init(handshake: SidecarHandshake) { self.handshake = handshake }
+            var isRunning: Bool { lock.withLock { running } }
+            func stop() { lock.withLock { running = false } }
+        }
+        final class StubLauncher: SidecarLauncher, @unchecked Sendable {
+            let handshake: SidecarHandshake
+            let lock = NSLock()
+            var handle: StubHandle?
+            init(handshake: SidecarHandshake) { self.handshake = handshake }
+            func launch() async throws -> any ManagedSidecarHandle {
+                lock.withLock {
+                    let h = StubHandle(handshake: handshake)
+                    handle = h
+                    return h
+                }
+            }
+        }
+
+        let transport = StubTransport()
+        let hs = SidecarHandshake(
+            status: "ready",
+            mode: .readonlySidecar,
+            port: 54322,
+            token: "tok",
+            pid: 777,
+            version: "0.8.0",
+            schemaVersion: 2,
+            capabilities: ["quota_probes", "burn_rate", "ledger_readonly"]
+        )
+        let launcher = StubLauncher(handshake: hs)
+        let client = KernelDiscoveryClient(
+            externalPorts: [18442],
+            minSchemaVersion: 2,
+            transport: transport,
+            launcher: launcher
+        )
+        let coordinator = KernelBridgeCoordinator(client: client)
+
+        let s1 = await coordinator.poll()
+        try expect(s1.isSidecar && !s1.canMutate && s1.badgeText == "只读冻结", "coordinator must fall back to readonly sidecar")
+
+        var extHealth = URLComponents()
+        extHealth.scheme = "http"; extHealth.host = "127.0.0.1"; extHealth.port = 18442; extHealth.path = "/health"
+        let fullHealth = Data(#"{"status":"ok","mode":"full_bridge","version":"0.9.0","schema_version":2,"pid":888,"capabilities":["quota_probes","burn_rate","control_mutations"]}"#.utf8)
+        transport.lock.withLock { transport.map[extHealth.url!.absoluteString] = fullHealth }
+
+        let s2 = await coordinator.poll()
+        try expect(s2.isFullBridge && s2.canMutate && s2.badgeText == "读写控制", "coordinator must hot-upgrade to full_bridge")
+        let sidecarRunningAfterUpgrade = launcher.lock.withLock { launcher.handle?.isRunning ?? true }
+        try expect(!sidecarRunningAfterUpgrade, "managed sidecar must stop on upgrade")
+
+        await coordinator.shutdown()
+        let afterShutdown = await coordinator.state()
+        try expect(afterShutdown == .idle, "shutdown resets coordinator state to idle")
     }
 
     nonisolated static func checkLocalUsageScanner() throws {

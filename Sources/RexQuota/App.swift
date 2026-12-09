@@ -20,6 +20,7 @@ final class QuotaStore: ObservableObject {
     @Published var offlineUIClock: Date?
     @Published var burnRateReport: BurnRateReport?
     @Published var cliDiagnostics: [CLISourceDiagnostic] = []
+    @Published var kernelState: KernelRuntimeState = .idle
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
     var displaySnapshot: QuotaSnapshot { ProcessInfo.processInfo.arguments.contains("--offline-agy") ? snapshot : demo ? demoSnapshot : snapshot }
     @Published private var balanceSeries: DeepSeekBalanceSeries?
@@ -38,6 +39,9 @@ final class QuotaStore: ObservableObject {
     private var operation: Task<Void, Never>?
     private var usageScanTask: Task<Void, Never>?
     private var lastUsageScanAt: Double = 0
+    private let kernelCoordinator = KernelBridgeCoordinator()
+    private var kernelSyncTask: Task<Void, Never>?
+    private var lastKernelSyncAt: Double = 0
     private var generation = 0
     private var sleeping = false
     private var running = false
@@ -139,6 +143,7 @@ final class QuotaStore: ObservableObject {
     func refresh() {
         begin(ids: QuotaSnapshot.disconnected.providers.map(\.id))
         scheduleLocalUsageScanIfDue(force: true)
+        scheduleKernelSyncIfDue(force: true)
     }
     /// Shows the chosen AGY account immediately from the rows already read, then re-reads.
     func preferAgyAccount(_ id: String) throws {
@@ -153,14 +158,46 @@ final class QuotaStore: ObservableObject {
     }
     func suspend() { sleeping = true; stopTasks() }
     func resume() { sleeping = false; modeChanged() }
-    func stop() { running = false; stopTasks() }
-    func shutdown() async { let pending = operation; stop(); await pending?.value }
+    func stop() {
+        running = false
+        stopTasks()
+        let coordinator = kernelCoordinator
+        Task.detached { await coordinator.shutdown() }
+    }
+    func shutdown() async {
+        let pending = operation
+        running = false
+        stopTasks()
+        await pending?.value
+        await kernelCoordinator.shutdown()
+    }
     private func stopTasks() {
         generation += 1; scheduler?.cancel(); scheduler = nil; operation?.cancel(); operation = nil
-        usageScanTask?.cancel(); usageScanTask = nil; busy = false
+        usageScanTask?.cancel(); usageScanTask = nil
+        kernelSyncTask?.cancel(); kernelSyncTask = nil
+        busy = false
     }
     func scanLocalUsageNow() {
         scheduleLocalUsageScanIfDue(force: true)
+    }
+    func refreshKernelNow() {
+        scheduleKernelSyncIfDue(force: true)
+    }
+    private func scheduleKernelSyncIfDue(force: Bool) {
+        guard !demo, !sleeping,
+              !ProcessInfo.processInfo.arguments.contains("--offline-agy"),
+              !ProcessInfo.processInfo.arguments.contains("--render-previews"),
+              kernelSyncTask == nil else { return }
+        let now = Date()
+        guard force || now.timeIntervalSince1970 - lastKernelSyncAt >= 30 else { return }
+        lastKernelSyncAt = now.timeIntervalSince1970
+        let coordinator = kernelCoordinator
+        kernelSyncTask = Task { [weak self] in
+            let state = await coordinator.poll(now: now)
+            guard !Task.isCancelled, let self else { return }
+            self.kernelState = state
+            self.kernelSyncTask = nil
+        }
     }
     private func scheduleLocalUsageScanIfDue(force: Bool) {
         guard !demo, !sleeping,
@@ -191,6 +228,7 @@ final class QuotaStore: ObservableObject {
                 self.checkAntigravityModelChange()
                 self.begin(ids: self.ledger.ready(at: Date()))
                 self.scheduleLocalUsageScanIfDue(force: false)
+                self.scheduleKernelSyncIfDue(force: false)
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
