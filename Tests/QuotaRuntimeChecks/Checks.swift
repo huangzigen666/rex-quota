@@ -14,7 +14,7 @@ final class ConcurrentReadState: @unchecked Sendable {
         lock.withLock {
             active += 1; maximum = max(maximum, active)
             var allowed: DarwinBoolean = true
-            _ = SecKeychainGetUserInteractionAllowed(&allowed)
+            _ = LegacyKeychainInteraction.getUserInteractionAllowed(&allowed)
             allowedUI = allowedUI || allowed.boolValue
         }
     }
@@ -28,20 +28,20 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
 struct RuntimeChecks {
     static func main() async throws {
         var original: DarwinBoolean = false
-        guard SecKeychainGetUserInteractionAllowed(&original) == errSecSuccess else {
+        guard LegacyKeychainInteraction.getUserInteractionAllowed(&original) == errSecSuccess else {
             throw CheckFailure(message: "cannot inspect keychain interaction policy")
         }
-        defer { _ = SecKeychainSetUserInteractionAllowed(original.boolValue) }
-        _ = SecKeychainSetUserInteractionAllowed(true)
+        defer { _ = LegacyKeychainInteraction.setUserInteractionAllowed(original.boolValue) }
+        _ = LegacyKeychainInteraction.setUserInteractionAllowed(true)
         var legacyAllowsUI = true
         var modernAllowsUI = true
         let fixture = Data("synthetic-quota-check".utf8)
         let result = Credentials.read(service: "synthetic-test", copyMatching: { query, output in
             var allowed: DarwinBoolean = true
-            _ = SecKeychainGetUserInteractionAllowed(&allowed)
+            _ = LegacyKeychainInteraction.getUserInteractionAllowed(&allowed)
             legacyAllowsUI = allowed.boolValue
             let attributes = query as NSDictionary
-            let refusesUI = (attributes[kSecUseAuthenticationUI as String] as? String) == (kSecUseAuthenticationUIFail as String)
+            let refusesUI = (attributes[kSecUseAuthenticationUI as String] as? String) == (LegacyKeychainInteraction.useAuthenticationUIFail as String)
             modernAllowsUI = !refusesUI && (attributes[kSecUseAuthenticationContext as String] as? LAContext)?.interactionNotAllowed != true
             output?.pointee = fixture as CFData
             return errSecSuccess
@@ -50,19 +50,19 @@ struct RuntimeChecks {
         try expect(!modernAllowsUI, "modern authentication must not prompt")
         try expect(result == fixture, "authorized data must remain readable")
         var restored: DarwinBoolean = false
-        _ = SecKeychainGetUserInteractionAllowed(&restored)
+        _ = LegacyKeychainInteraction.getUserInteractionAllowed(&restored)
         try expect(restored.boolValue, "interaction policy must be restored after success")
         for status in [errSecInteractionNotAllowed, errSecAuthFailed, errSecItemNotFound] {
             let denied = Credentials.read(service: "synthetic-test", copyMatching: { _, _ in status })
             try expect(denied == nil, "denied, locked and missing items fail closed")
-            _ = SecKeychainGetUserInteractionAllowed(&restored)
+            _ = LegacyKeychainInteraction.getUserInteractionAllowed(&restored)
             try expect(restored.boolValue, "interaction policy must be restored after failure")
         }
-        _ = SecKeychainSetUserInteractionAllowed(false)
+        _ = LegacyKeychainInteraction.setUserInteractionAllowed(false)
         _ = Credentials.read(service: "synthetic-test", copyMatching: { _, _ in errSecItemNotFound })
-        _ = SecKeychainGetUserInteractionAllowed(&restored)
+        _ = LegacyKeychainInteraction.getUserInteractionAllowed(&restored)
         try expect(!restored.boolValue, "never enable interaction for a caller that disabled it")
-        _ = SecKeychainSetUserInteractionAllowed(true)
+        _ = LegacyKeychainInteraction.setUserInteractionAllowed(true)
         let concurrent = ConcurrentReadState()
         DispatchQueue.concurrentPerform(iterations: 12) { _ in
             _ = Credentials.read(service: "synthetic-test", copyMatching: { _, _ in
@@ -73,7 +73,7 @@ struct RuntimeChecks {
             })
         }
         try expect(concurrent.maximum == 1 && !concurrent.allowedUI, "concurrent reads must not race the process-wide interaction flag")
-        _ = SecKeychainGetUserInteractionAllowed(&restored)
+        _ = LegacyKeychainInteraction.getUserInteractionAllowed(&restored)
         try expect(restored.boolValue, "restore policy after concurrent failures")
         // DeepSeek key import: dotenv/raw parsing and the save seam stay local and testable.
         try expect(Credentials.parseDeepSeekKey("DEEPSEEK_API_KEY=sk-synthetic-dotenv\nOTHER=x\n") == "sk-synthetic-dotenv", "dotenv key import")

@@ -28,6 +28,49 @@ package struct DeepSeekCredential: Equatable, Sendable {
     package let scope: UUID?
 }
 
+// Intentionally retains macOS file-based keychain interaction suppression APIs.
+// LAContext alone does not suppress legacy ACL/unlock dialogs on file-based keychains,
+// and on recent macOS builds LAContext.interactionNotAllowed can read back false unless
+// kSecUseAuthenticationUI is also set to kSecUseAuthenticationUIFail.
+private protocol LegacyKeychainInteractionBridge: Sendable {
+    static func getUserInteractionAllowed(_ state: UnsafeMutablePointer<DarwinBoolean>) -> OSStatus
+    static func setUserInteractionAllowed(_ state: Bool) -> OSStatus
+    static var useAuthenticationUIFail: CFString { get }
+}
+
+private enum SystemLegacyKeychainBridge: LegacyKeychainInteractionBridge {
+    @available(*, deprecated)
+    static func getUserInteractionAllowed(_ state: UnsafeMutablePointer<DarwinBoolean>) -> OSStatus {
+        SecKeychainGetUserInteractionAllowed(state)
+    }
+
+    @available(*, deprecated)
+    static func setUserInteractionAllowed(_ state: Bool) -> OSStatus {
+        SecKeychainSetUserInteractionAllowed(state)
+    }
+
+    @available(*, deprecated)
+    static var useAuthenticationUIFail: CFString {
+        kSecUseAuthenticationUIFail
+    }
+}
+
+package enum LegacyKeychainInteraction: Sendable {
+    private static var bridge: any LegacyKeychainInteractionBridge.Type { SystemLegacyKeychainBridge.self }
+
+    package static func getUserInteractionAllowed(_ state: UnsafeMutablePointer<DarwinBoolean>) -> OSStatus {
+        bridge.getUserInteractionAllowed(state)
+    }
+
+    package static func setUserInteractionAllowed(_ state: Bool) -> OSStatus {
+        bridge.setUserInteractionAllowed(state)
+    }
+
+    package static var useAuthenticationUIFail: CFString {
+        bridge.useAuthenticationUIFail
+    }
+}
+
 public enum Credentials {
     public static let service = "local.rex.quota.deepseek"
     // SecKeychain's interaction setting is process-wide. Serialize reads and writes
@@ -48,16 +91,16 @@ public enum Credentials {
         // LAContext suppresses modern authentication, but file-based macOS keychains
         // also have legacy ACL/unlock dialogs. Fail closed if we cannot disable them.
         var previous: DarwinBoolean = false
-        guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
-              SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return nil }
-        defer { _ = SecKeychainSetUserInteractionAllowed(previous.boolValue) }
+        guard LegacyKeychainInteraction.getUserInteractionAllowed(&previous) == errSecSuccess,
+              LegacyKeychainInteraction.setUserInteractionAllowed(false) == errSecSuccess else { return nil }
+        defer { _ = LegacyKeychainInteraction.setUserInteractionAllowed(previous.boolValue) }
         let context = LAContext(); context.interactionNotAllowed = true
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
             kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne,
             kSecUseAuthenticationContext as String: context,
             // Compatibility fallback: on this macOS, LAContext's setter reads back
             // false. The query itself must also explicitly refuse authentication UI.
-            kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
+            kSecUseAuthenticationUI as String: LegacyKeychainInteraction.useAuthenticationUIFail]
         if let account { query[kSecAttrAccount as String] = account }
         if attributes { query[kSecReturnAttributes as String] = true }
         var result: CFTypeRef?
