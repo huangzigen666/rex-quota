@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
@@ -37,7 +38,12 @@ enum OfficialAssets {
 }
 
 func compactPeriod(_ provider: ProviderSnapshot, now: Date = Date()) -> String {
-    if provider.balance != nil { return "余额" }
+    if provider.balance != nil {
+        if provider.meterKind == .budget, let pct = provider.headlineRemaining(at: now) {
+            return "预算 \(Int(pct.rounded()))%"
+        }
+        return "余额"
+    }
     if provider.meterKind == .budget { return "预算" }
     if provider.meterKind == .activity {
         if provider.breakerOpen == true { return "告警" }
@@ -618,32 +624,35 @@ struct RailDetails: View {
     @State private var budgetInput: String = ""
     @State private var budgetSaving: Bool = false
     @State private var budgetFeedback: String?
+    @State private var liveProviderOverride: ProviderSnapshot?
     private static let budgetCNYRate: Double = 7.2
     private static let domesticCNYProviders: Set<String> = ["deepseek", "qwen", "kimi", "zai", "minimax", "mimo"]
     private static let nonBudgetProviders: Set<String> = ["agy", "ollama", "codex", "claude"]
+    private var baseProvider: ProviderSnapshot { liveProviderOverride ?? provider }
     private var supportsBudgetControl: Bool {
-        !Self.nonBudgetProviders.contains(provider.id) && provider.status != "DEMO"
+        !Self.nonBudgetProviders.contains(baseProvider.id) && baseProvider.status != "DEMO"
     }
     private var isCNYMode: Bool {
-        budgetCurrencyCNY ?? Self.domesticCNYProviders.contains(provider.id)
+        budgetCurrencyCNY ?? Self.domesticCNYProviders.contains(baseProvider.id)
     }
     private var effectiveProvider: ProviderSnapshot {
-        guard provider.id == "agy",
-              let accounts = provider.agyAccounts,
-              !accounts.isEmpty else { return provider }
-        let targetID = selectedAgyAccountID ?? provider.agyActiveAccount ?? accounts.first?.id
-        guard let matched = accounts.first(where: { $0.id == targetID }) else { return provider }
+        let current = baseProvider
+        guard current.id == "agy",
+              let accounts = current.agyAccounts,
+              !accounts.isEmpty else { return current }
+        let targetID = selectedAgyAccountID ?? current.agyActiveAccount ?? accounts.first?.id
+        guard let matched = accounts.first(where: { $0.id == targetID }) else { return current }
         var copy = ProviderSnapshot(
-            id: provider.id, name: provider.name, status: matched.status,
+            id: current.id, name: current.name, status: matched.status,
             source: matched.source, observedAt: matched.observedAt, note: matched.note,
             windows: matched.windows
         )
-        copy.agyObservation = provider.agyObservation
-        copy.agyModel = matched.agyModel ?? provider.agyModel
+        copy.agyObservation = current.agyObservation
+        copy.agyModel = matched.agyModel ?? current.agyModel
         copy.agyIssues = matched.agyIssues
         copy.agyAccounts = accounts
-        copy.agyActiveAccount = provider.agyActiveAccount
-        copy.agyFailoverNote = provider.agyFailoverNote
+        copy.agyActiveAccount = current.agyActiveAccount
+        copy.agyFailoverNote = current.agyFailoverNote
         return copy
     }
     // Low independent buckets (for example an exhausted Gemini 4 Argon weekly quota)
@@ -663,13 +672,14 @@ struct RailDetails: View {
             return left.offset < right.offset
         }.map(\.element)
     }
-    private var lowSummary: String? { lowQuotaSummary(provider, now: now) }
+    private var lowSummary: String? { lowQuotaSummary(baseProvider, now: now) }
     /// Spend rate from recorded balances. Says "观察中" while there is no usable
     /// interval, so a single reading is never shown as a rate.
     private var deepSeekSpendLine: String {
-        let symbol = provider.currency == "USD" ? "$" : "¥"
-        guard provider.freshness(at: now) == "LIVE",
-              let spend = keyStore?.deepSeekSpend(currency: provider.currency, at: now) else {
+        let current = baseProvider
+        let symbol = current.currency == "USD" ? "$" : "¥"
+        guard current.freshness(at: now) == "LIVE",
+              let spend = keyStore?.deepSeekSpend(currency: current.currency, at: now) else {
             return "消耗速度：观察中，需要同一凭据和币种下的有效余额读数"
         }
         if spend.isFlat { return "消耗速度：近 \(Int(spend.observedDays.rounded())) 天余额未变动" }
@@ -695,13 +705,25 @@ struct RailDetails: View {
         .background { surface }
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(palette.border, lineWidth: 1))
         .preferredColorScheme(palette.dark ? .dark : .light)
+        .onReceive(
+            keyStore.map { $0.$kernelState.map { _ in () }.eraseToAnyPublisher() }
+                ?? Empty<Void, Never>().eraseToAnyPublisher()
+        ) { _ in
+            guard let store = keyStore else { return }
+            if let latest = store.displaySnapshot.providers.first(where: { $0.id == provider.id }) {
+                liveProviderOverride = latest
+            }
+        }
+        .onChange(of: provider) { _, updated in
+            liveProviderOverride = updated
+        }
     }
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 12) {
-                QuotaRing(provider: provider, now: now, palette: palette, diameter: 48, opticalEasterEggs: opticalEasterEggs)
+                QuotaRing(provider: baseProvider, now: now, palette: palette, diameter: 48, opticalEasterEggs: opticalEasterEggs)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(provider.name).font(.system(size: 17, weight: .semibold))
+                    Text(baseProvider.name).font(.system(size: 17, weight: .semibold))
                     Text(railStatus(effectiveProvider, now: now)).font(.system(size: 11)).foregroundStyle(palette.secondary)
                 }
                 Spacer(minLength: 0)
@@ -769,7 +791,12 @@ struct RailDetails: View {
             let shownProvider = effectiveProvider
             let agyHeadline = shownProvider.id == "agy" ? shownProvider.agyDisplayHeadline(at: now) : nil
             let headlineSubtitle: String = {
-                if shownProvider.balance != nil { return "可用余额" }
+                if shownProvider.balance != nil {
+                    if shownProvider.meterKind == .budget, let pct = shownProvider.headlineRemaining(at: now) {
+                        return "可用余额 · 预算剩 \(Int(pct.rounded()))%"
+                    }
+                    return "可用余额"
+                }
                 if shownProvider.meterKind == .budget { return "24h 预算剩余" }
                 if shownProvider.meterKind == .activity {
                     if shownProvider.breakerOpen == true { return "熔断器开启" }
@@ -845,15 +872,15 @@ struct RailDetails: View {
                 }.buttonStyle(.plain)
                     .help("打开设置；DeepSeek 余额读取需要本机保存的官方 API 密钥")
             }
-            if let window = provider.primary {
+            if let window = baseProvider.primary, baseProvider.meterKind != .budget {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(window.label).font(.system(size: 12, weight: .medium))
                     Text(QuotaFormatting.resetDescription(window.resetsAt, now: now))
                         .font(.system(size: 11)).foregroundStyle(palette.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else {
-                Text(provider.balance != nil ? "API 余额按账户金额展示" : provider.id == "agy" ? provider.agySummary : provider.note)
+            } else if baseProvider.meterKind != .budget {
+                Text(baseProvider.balance != nil ? "API 余额按账户金额展示" : baseProvider.id == "agy" ? baseProvider.agySummary : baseProvider.note)
                     .font(.system(size: 11)).foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1195,8 +1222,8 @@ struct RailDetails: View {
 
     private func submitBudgetFromTextField(cny: Bool) {
         let trimmed = budgetInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let val = Double(trimmed), val.isFinite, val >= 0 else {
-            budgetFeedback = "请输入有效的非负数字"
+        guard let val = Double(trimmed), val.isFinite, val > 0 else {
+            budgetFeedback = "请输入大于 0 的数字"
             return
         }
         submitBudget(rawDisplayAmount: val, cny: cny)
@@ -1211,6 +1238,9 @@ struct RailDetails: View {
             budgetSaving = false
             switch result {
             case .success(let res):
+                if let latest = store.displaySnapshot.providers.first(where: { $0.id == provider.id }) {
+                    liveProviderOverride = latest
+                }
                 if let lim = res.limitUSD {
                     budgetFeedback = cny
                         ? String(format: "已保存 ¥%.1f（≈ $%.2f / 24h）", rawDisplayAmount, lim)
@@ -1232,6 +1262,9 @@ struct RailDetails: View {
             budgetSaving = false
             switch result {
             case .success:
+                if let latest = store.displaySnapshot.providers.first(where: { $0.id == provider.id }) {
+                    liveProviderOverride = latest
+                }
                 budgetInput = ""
                 budgetFeedback = "已清除 24h 预算上限"
             case .failure(let err):

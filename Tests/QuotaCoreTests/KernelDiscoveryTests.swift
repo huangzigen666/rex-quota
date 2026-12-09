@@ -654,5 +654,84 @@ extension QuotaTests {
             budgetReadOnlyThrown = true
         }
         try expect(budgetReadOnlyThrown, "setProviderBudget on readonly sidecar must fail closed with readOnlyMode")
+
+        // 13. Native LIVE balance provider (e.g. DeepSeek) inherits clhub budget window for ring % and reverts on clear.
+        let nativeDeepSeek = ProviderSnapshot(
+            id: "deepseek",
+            name: "DeepSeek",
+            status: "LIVE",
+            source: "deepseek-api",
+            observedAt: 1765280090.0,
+            note: "",
+            windows: [],
+            balance: "28.50",
+            currency: "CNY"
+        )
+        let dsBudgetJSON = """
+        {
+          "schema_version": 2,
+          "generated_at": 1765280100.0,
+          "kernel": {"mode": "full_bridge", "pid": 42, "version": "0.10.0", "active_requests": 0, "warm_pool_hit_rate": 0.0, "capabilities": ["quota_probes", "burn_rate", "ledger_readonly", "control_mutations"]},
+          "providers": [
+            {
+              "id": "deepseek",
+              "name": "DeepSeek",
+              "status": "LIVE",
+              "meter_kind": "budget",
+              "source": "clhub:ledger+budget",
+              "observed_at": 1765280095.0,
+              "primary_window_id": "budget-24h",
+              "currency": "USD",
+              "budget_limit_usd": 4.17,
+              "budget_spent_24h_usd": 0.42,
+              "requests_24h": 4,
+              "breaker_open": false,
+              "windows": [
+                {"id": "budget-24h", "label": "24h 预算", "remaining_percent": 89.9, "window_minutes": 1440, "resets_at": null, "disabled": false, "raw_period": "24h"}
+              ]
+            }
+          ],
+          "burn_rate": {"active_rate_per_hour": 0.0, "rate_15m_per_hour": 0.0, "rate_60m_per_hour": 0.0, "status": "idle", "overall_cache_hit_percent": null, "total_requests_24h": 4, "top_projects_24h": []},
+          "budget": {"active": true, "daily_usd": null, "daily_spent_24h_usd": 0.42, "daily_warning": false, "daily_exceeded": false, "action": "downgrade", "warn_pct": 80},
+          "breakers": {"open_count": 0, "open_providers": []}
+        }
+        """
+        let dsBudgetSnap = try JSONDecoder().decode(KernelHUDSnapshot.self, from: Data(dsBudgetJSON.utf8))
+        let mergedDSBudget = dsBudgetSnap.mergedProviders(with: [nativeDeepSeek]).first!
+        try expect(mergedDSBudget.balance == "28.50" && mergedDSBudget.currency == "CNY", "native DeepSeek balance must be preserved")
+        try expect(mergedDSBudget.meterKind == .budget && mergedDSBudget.budgetLimitUSD == 4.17, "native DeepSeek must inherit budget meterKind and limit")
+        try expect(mergedDSBudget.headlineRemaining(at: nowConverge) == 89.9, "native DeepSeek with budget cap must expose headlineRemaining for percentage ring")
+
+        let dsClearedJSON = """
+        {
+          "schema_version": 2,
+          "generated_at": 1765280110.0,
+          "kernel": {"mode": "full_bridge", "pid": 42, "version": "0.10.0", "active_requests": 0, "warm_pool_hit_rate": 0.0, "capabilities": ["quota_probes", "burn_rate", "ledger_readonly", "control_mutations"]},
+          "providers": [
+            {
+              "id": "deepseek",
+              "name": "DeepSeek",
+              "status": "LIVE",
+              "meter_kind": "activity",
+              "source": "clhub:ledger",
+              "observed_at": 1765280105.0,
+              "primary_window_id": null,
+              "currency": null,
+              "budget_limit_usd": null,
+              "budget_spent_24h_usd": 0.42,
+              "requests_24h": 4,
+              "breaker_open": false,
+              "windows": []
+            }
+          ],
+          "burn_rate": {"active_rate_per_hour": 0.0, "rate_15m_per_hour": 0.0, "rate_60m_per_hour": 0.0, "status": "idle", "overall_cache_hit_percent": null, "total_requests_24h": 4, "top_projects_24h": []},
+          "budget": {"active": false, "daily_usd": null, "daily_spent_24h_usd": 0.42, "daily_warning": false, "daily_exceeded": false, "action": "downgrade", "warn_pct": 80},
+          "breakers": {"open_count": 0, "open_providers": []}
+        }
+        """
+        let dsClearedSnap = try JSONDecoder().decode(KernelHUDSnapshot.self, from: Data(dsClearedJSON.utf8))
+        let mergedDSCleared = dsClearedSnap.mergedProviders(with: [nativeDeepSeek]).first!
+        try expect(mergedDSCleared.meterKind == .activity && mergedDSCleared.budgetLimitUSD == nil, "clearing budget cap must clear budgetLimitUSD on native provider")
+        try expect(mergedDSCleared.headlineRemaining(at: nowConverge) == nil, "clearing budget cap must remove percentage ring window on native balance provider")
     }
 }

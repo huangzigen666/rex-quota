@@ -401,13 +401,13 @@ extension KernelHUDSnapshot {
             var enriched = native
             enriched.requests24h = kp.requests24h ?? native.requests24h
             enriched.breakerOpen = (kp.breakerOpen == true) || breakers.openProviders.contains(native.id)
-            if enriched.budgetLimitUSD == nil {
-                enriched.budgetLimitUSD = kp.budgetLimitUSD
-            }
-            if enriched.budgetSpent24hUSD == nil {
-                enriched.budgetSpent24hUSD = kp.budgetSpent24hUSD
-            }
-            if enriched.meterKind == nil {
+            enriched.budgetLimitUSD = kp.budgetLimitUSD
+            enriched.budgetSpent24hUSD = kp.budgetSpent24hUSD
+            if native.id != "agy", kp.meterKind == .budget, native.windows.isEmpty, !kp.windows.isEmpty {
+                enriched.meterKind = .budget
+                enriched.windows = kp.windows.map { $0.toQuotaWindow() }
+                enriched.primaryWindowID = kp.primaryWindowID ?? enriched.windows.first?.id
+            } else if enriched.meterKind == nil {
                 enriched.meterKind = kp.meterKind ?? .quota
             }
             merged.append(enriched)
