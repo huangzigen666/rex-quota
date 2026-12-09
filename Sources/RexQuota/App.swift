@@ -294,6 +294,39 @@ final class QuotaStore: ObservableObject {
             }
         }
     }
+    func setProviderBudget(
+        providerID: String,
+        limitUSD: Double?,
+        action: String? = nil,
+        completion: (@MainActor (Result<KernelControlResult, Error>) -> Void)? = nil
+    ) {
+        guard kernelState.canMutate else {
+            completion?(.failure(KernelDiscoveryError.readOnlyMode))
+            return
+        }
+        guard !kernelActionBusy else { return }
+        kernelActionBusy = true
+        kernelActionMessage = nil
+        let coordinator = kernelCoordinator
+        Task { [weak self] in
+            defer { self?.kernelActionBusy = false }
+            do {
+                let res = try await coordinator.setProviderBudget(provider: providerID, limitUSD: limitUSD, action: action)
+                let latest = await coordinator.state()
+                guard let self else { return }
+                self.kernelState = latest
+                if let limit = res.limitUSD {
+                    self.kernelActionMessage = String(format: "已设置 %@ 24h 预算上限 $%.2f", providerID, limit)
+                } else {
+                    self.kernelActionMessage = "已清除 \(providerID) 24h 预算上限"
+                }
+                completion?(.success(res))
+            } catch {
+                self?.kernelActionMessage = "预算设置失败：\(Self.describeKernelError(error))"
+                completion?(.failure(error))
+            }
+        }
+    }
     @discardableResult
     private func applyConvergedAgyFromKernelState(_ state: KernelRuntimeState, at now: Date = Date()) -> Bool {
         guard !demo, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return false }

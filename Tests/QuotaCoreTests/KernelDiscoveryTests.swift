@@ -630,5 +630,29 @@ extension QuotaTests {
             alertProviderIDs: Set(dynSnap.breakers.openProviders)
         )
         try expect(mergedVisible.map(\.id) == ["claude", "agy", "grok", "qwen", "zai"], "auto visibility over merged catalog must hide unused services and surface active/budget/breaker providers")
+
+        // 12. Per-provider 24h budget control mutation (set USD cap + clear cap + read-only guard).
+        let budgetURL = makeTestURL(host: "127.0.0.1", port: 18442, path: "/v1/control/budget/set")
+        let budgetSetResp = #"{"ok":true,"action":"budget_set","provider":"qwen","limit_usd":5.0,"cleared":false}"#
+        transport.setPostResponse(for: budgetURL, data: Data(budgetSetResp.utf8), status: 200)
+        let setRes = try await authedClient.setProviderBudget(provider: "qwen", limitUSD: 5.0, action: "downgrade", on: ep3)
+        try expect(setRes.ok && setRes.action == "budget_set" && setRes.provider == "qwen" && setRes.limitUSD == 5.0 && setRes.cleared == false, "setProviderBudget must decode limit_usd and cleared=false")
+        let lastSetBody = try JSONSerialization.jsonObject(with: transport.postedRequests.last?.body ?? Data()) as? [String: Any]
+        try expect(lastSetBody?["provider"] as? String == "qwen" && (lastSetBody?["limit_usd"] as? Double) == 5.0, "setProviderBudget must POST provider and limit_usd")
+
+        let budgetClearResp = #"{"ok":true,"action":"budget_set","provider":"qwen","limit_usd":null,"cleared":true}"#
+        transport.setPostResponse(for: budgetURL, data: Data(budgetClearResp.utf8), status: 200)
+        let clearRes = try await authedClient.setProviderBudget(provider: "qwen", limitUSD: nil, on: ep3)
+        try expect(clearRes.ok && clearRes.cleared == true && clearRes.limitUSD == nil, "setProviderBudget(nil) must decode cleared=true")
+        let lastClearBody = try JSONSerialization.jsonObject(with: transport.postedRequests.last?.body ?? Data()) as? [String: Any]
+        try expect(lastClearBody?["clear"] as? Bool == true, "setProviderBudget(nil) must POST clear=true")
+
+        var budgetReadOnlyThrown = false
+        do {
+            _ = try await authedClient.setProviderBudget(provider: "qwen", limitUSD: 5.0, on: ep1)
+        } catch KernelDiscoveryError.readOnlyMode {
+            budgetReadOnlyThrown = true
+        }
+        try expect(budgetReadOnlyThrown, "setProviderBudget on readonly sidecar must fail closed with readOnlyMode")
     }
 }

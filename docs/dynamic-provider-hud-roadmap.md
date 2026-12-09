@@ -65,4 +65,4 @@ Each provider supports an independent visibility override stored in `preferences
 
 - **Phase 1 (Implemented in `rex-quota`)**: `ProviderVisibilityMode` (`auto` / `pinned` / `hidden`), default-on auto-hide for fresh installs, per-provider Settings picker, right-click context menu on `RailNode`, and `QuotaCoreChecks` regression tests.
 - **Phase 2 (Implemented in `clhub v0.10.0` + `rex-quota`)**: Emit dynamic `providers[]` with `meter_kind` in `clhub` `/v1/hud/snapshot` (`bridge.py` + `sidecar_server.py`); decouple 5-provider hardcoding in `rex-quota` with official brand icons, 3-tier rendering, and synced `clhub-sidecar-v0.10.0`.
-- **Phase 3 (Control Loop)**: Add authenticated `POST /v1/control/budget/set` so users can configure per-provider daily USD caps directly from the `rex-quota` detail popover.
+- **Phase 3 (Implemented in `clhub` + `rex-quota`)**: Authenticated `POST /v1/control/budget/set` (supporting `limit_usd`, `limit_cny`, and `clear`) plus inline USD / 人民币 (`¥`) 24h budget cap editor inside `rex-quota`'s `RailDetails` popover, upgrading paid APIs from L3 (`activity`) to L2 (`budget`) in real time.

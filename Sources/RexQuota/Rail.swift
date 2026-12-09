@@ -614,6 +614,19 @@ struct RailDetails: View {
     @State private var topUpIssue: String?
     @State private var selectedAgyAccountID: String?
     @State private var agySwitchMessage: String?
+    @State private var budgetCurrencyCNY: Bool?
+    @State private var budgetInput: String = ""
+    @State private var budgetSaving: Bool = false
+    @State private var budgetFeedback: String?
+    private static let budgetCNYRate: Double = 7.2
+    private static let domesticCNYProviders: Set<String> = ["deepseek", "qwen", "kimi", "zai", "minimax", "mimo"]
+    private static let nonBudgetProviders: Set<String> = ["agy", "ollama", "codex", "claude"]
+    private var supportsBudgetControl: Bool {
+        !Self.nonBudgetProviders.contains(provider.id) && provider.status != "DEMO"
+    }
+    private var isCNYMode: Bool {
+        budgetCurrencyCNY ?? Self.domesticCNYProviders.contains(provider.id)
+    }
     private var effectiveProvider: ProviderSnapshot {
         guard provider.id == "agy",
               let accounts = provider.agyAccounts,
@@ -813,6 +826,9 @@ struct RailDetails: View {
                 }
                 .padding(.horizontal, 11).padding(.vertical, 9)
                 .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            if supportsBudgetControl {
+                providerBudgetControlCard(shownProvider)
             }
             if provider.refreshIssue != nil {
                 Button { PanelController.shared.showSettings() } label: {
@@ -1016,6 +1032,211 @@ struct RailDetails: View {
             topUpIssue = nil
         } else {
             topUpIssue = "未能打开浏览器，可手动访问 " + url.absoluteString
+        }
+    }
+
+    @ViewBuilder
+    private func providerBudgetControlCard(_ shownProvider: ProviderSnapshot) -> some View {
+        let canMutate = keyStore?.kernelState.canMutate == true
+        let cny = isCNYMode
+        let symbol = cny ? "¥" : "$"
+        let presets: [Double] = cny ? [10, 30, 50] : [1, 5, 10]
+        let currentLimitUSD = shownProvider.budgetLimitUSD
+        let currentSpentUSD = shownProvider.budgetSpent24hUSD ?? 0
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
+                Text("每日预算上限（24h）")
+                    .font(.system(size: 9.5, weight: .semibold)).tracking(0.8)
+                    .foregroundStyle(palette.secondary)
+                Spacer(minLength: 4)
+                if canMutate {
+                    HStack(spacing: 2) {
+                        currencyPill(title: "$", active: !cny) {
+                            budgetCurrencyCNY = false
+                            syncBudgetInputField(limitUSD: currentLimitUSD, cny: false)
+                        }
+                        currencyPill(title: "¥", active: cny) {
+                            budgetCurrencyCNY = true
+                            syncBudgetInputField(limitUSD: currentLimitUSD, cny: true)
+                        }
+                    }
+                    .padding(2)
+                    .background(palette.background.opacity(palette.dark ? 0.45 : 0.65), in: Capsule())
+                }
+            }
+            if let limit = currentLimitUSD, limit > 0 {
+                let ratio = min(1.0, max(0.0, currentSpentUSD / limit))
+                VStack(alignment: .leading, spacing: 4) {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(palette.track)
+                            Capsule()
+                                .fill(ratio >= 0.8 ? palette.low : providerColor(provider.id, dark: palette.dark))
+                                .frame(width: proxy.size.width * ratio)
+                        }
+                    }
+                    .frame(height: 4)
+                    if cny {
+                        Text(String(format: "已用约 ¥%.1f / 上限 ¥%.1f（$%.2f）", currentSpentUSD * Self.budgetCNYRate, limit * Self.budgetCNYRate, limit))
+                            .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(palette.ink)
+                    } else {
+                        Text(String(format: "已用 $%.2f / 上限 $%.2f", currentSpentUSD, limit))
+                            .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(palette.ink)
+                    }
+                }
+            } else {
+                Text("未设置上限 · 设置后表盘自动显示剩余 %")
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.secondary)
+            }
+            if canMutate {
+                HStack(spacing: 5) {
+                    ForEach(presets, id: \.self) { amount in
+                        Button {
+                            budgetInput = String(format: "%.0f", amount)
+                            submitBudget(rawDisplayAmount: amount, cny: cny)
+                        } label: {
+                            Text("\(symbol)\(Int(amount))")
+                                .font(.system(size: 10, weight: .medium)).monospacedDigit()
+                                .foregroundStyle(palette.ink)
+                                .padding(.horizontal, 8).padding(.vertical, 3.5)
+                                .background(palette.background.opacity(palette.dark ? 0.50 : 0.72), in: Capsule())
+                                .overlay(Capsule().stroke(palette.border, lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(budgetSaving)
+                    }
+                    Spacer(minLength: 0)
+                    if currentLimitUSD != nil {
+                        Button {
+                            clearBudget()
+                        } label: {
+                            Text("清除")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.secondary)
+                                .padding(.horizontal, 7).padding(.vertical, 3.5)
+                                .background(palette.background.opacity(palette.dark ? 0.35 : 0.55), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(budgetSaving)
+                        .help("移除该服务的 24h 预算上限，恢复为活跃度展示")
+                    }
+                }
+                HStack(spacing: 6) {
+                    HStack(spacing: 3) {
+                        Text(symbol)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.secondary)
+                        TextField(cny ? "如 30" : "如 5", text: $budgetInput)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                            .onSubmit { submitBudgetFromTextField(cny: cny) }
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(palette.background.opacity(palette.dark ? 0.55 : 0.85), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.border, lineWidth: 0.75))
+                    Button {
+                        submitBudgetFromTextField(cny: cny)
+                    } label: {
+                        Text(budgetSaving ? "保存中" : "保存")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(palette.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.accent.opacity(0.45), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(budgetSaving)
+                }
+                if cny {
+                    Text("按参考汇率 1 USD ≈ 7.2 CNY 折算写入 clhub")
+                        .font(.system(size: 9))
+                        .foregroundStyle(palette.secondary.opacity(0.85))
+                }
+                if let feedback = budgetFeedback {
+                    Text(feedback)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(feedback.contains("失败") || feedback.contains("请输入") ? palette.low : palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if !previewStatic {
+                Text("启动 clhub 内核后可直接在此设置 24h 预算上限")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(palette.secondary.opacity(0.88))
+            }
+        }
+        .padding(.horizontal, 11).padding(.vertical, 10)
+        .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onAppear {
+            if budgetInput.isEmpty, let limit = currentLimitUSD, limit > 0 {
+                syncBudgetInputField(limitUSD: limit, cny: cny)
+            }
+        }
+    }
+
+    private func currencyPill(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 9.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? palette.ink : palette.secondary)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(active ? palette.accent.opacity(0.22) : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func syncBudgetInputField(limitUSD: Double?, cny: Bool) {
+        guard let limitUSD, limitUSD > 0 else { return }
+        let shown = cny ? (limitUSD * Self.budgetCNYRate) : limitUSD
+        budgetInput = shown == floor(shown) ? String(format: "%.0f", shown) : String(format: "%.2f", shown)
+    }
+
+    private func submitBudgetFromTextField(cny: Bool) {
+        let trimmed = budgetInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let val = Double(trimmed), val.isFinite, val >= 0 else {
+            budgetFeedback = "请输入有效的非负数字"
+            return
+        }
+        submitBudget(rawDisplayAmount: val, cny: cny)
+    }
+
+    private func submitBudget(rawDisplayAmount: Double, cny: Bool) {
+        guard let store = keyStore else { return }
+        let usd = cny ? ((rawDisplayAmount / Self.budgetCNYRate) * 10000).rounded() / 10000 : rawDisplayAmount
+        budgetSaving = true
+        budgetFeedback = nil
+        store.setProviderBudget(providerID: provider.id, limitUSD: usd) { result in
+            budgetSaving = false
+            switch result {
+            case .success(let res):
+                if let lim = res.limitUSD {
+                    budgetFeedback = cny
+                        ? String(format: "已保存 ¥%.1f（≈ $%.2f / 24h）", rawDisplayAmount, lim)
+                        : String(format: "已保存 $%.2f / 24h", lim)
+                } else {
+                    budgetFeedback = "已更新预算上限"
+                }
+            case .failure(let err):
+                budgetFeedback = "保存失败：\(err.localizedDescription)"
+            }
+        }
+    }
+
+    private func clearBudget() {
+        guard let store = keyStore else { return }
+        budgetSaving = true
+        budgetFeedback = nil
+        store.setProviderBudget(providerID: provider.id, limitUSD: nil) { result in
+            budgetSaving = false
+            switch result {
+            case .success:
+                budgetInput = ""
+                budgetFeedback = "已清除 24h 预算上限"
+            case .failure(let err):
+                budgetFeedback = "清除失败：\(err.localizedDescription)"
+            }
         }
     }
 

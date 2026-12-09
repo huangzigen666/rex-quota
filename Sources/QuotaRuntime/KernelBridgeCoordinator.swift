@@ -166,6 +166,18 @@ public actor KernelBridgeCoordinator {
         return result
     }
 
+    public func setProviderBudget(
+        provider: String,
+        limitUSD: Double?,
+        action: String? = nil,
+        now: Date = Date()
+    ) async throws -> KernelControlResult {
+        let ep = try await resolveMutableEndpoint()
+        let result = try await client.setProviderBudget(provider: provider, limitUSD: limitUSD, action: action, on: ep)
+        applyControlSnapshot(result.snapshot, endpoint: ep, now: now)
+        return result
+    }
+
     /// Project a fresh AGY `ProviderSnapshot` directly from a `full_bridge` runtime state,
     /// enriching it with local rotation rules when present.
     public nonisolated static func projectAgySnapshot(

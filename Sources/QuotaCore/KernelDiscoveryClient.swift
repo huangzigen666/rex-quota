@@ -743,6 +743,8 @@ public struct KernelControlResult: Codable, Sendable, Equatable {
     public let provider: String?
     public let clearedProviders: [String]?
     public let refreshedAccounts: [String]?
+    public let limitUSD: Double?
+    public let cleared: Bool?
     public let snapshot: KernelHUDSnapshot?
 
     enum CodingKeys: String, CodingKey {
@@ -753,6 +755,8 @@ public struct KernelControlResult: Codable, Sendable, Equatable {
         case provider
         case clearedProviders = "cleared_providers"
         case refreshedAccounts = "refreshed_accounts"
+        case limitUSD = "limit_usd"
+        case cleared
         case snapshot
     }
 }
@@ -1174,6 +1178,40 @@ public actor KernelDiscoveryClient {
         try await postControl(
             path: "/v1/control/refresh",
             payload: ["force": force],
+            on: endpoint
+        )
+    }
+
+    private struct BudgetSetPayload: Encodable {
+        let provider: String
+        let limitUSD: Double?
+        let clear: Bool?
+        let action: String?
+
+        enum CodingKeys: String, CodingKey {
+            case provider
+            case limitUSD = "limit_usd"
+            case clear
+            case action
+        }
+    }
+
+    /// Set or clear a per-provider rolling 24h USD budget cap on a connected `full_bridge` daemon.
+    public func setProviderBudget(
+        provider: String,
+        limitUSD: Double?,
+        action: String? = nil,
+        on endpoint: KernelEndpoint
+    ) async throws -> KernelControlResult {
+        let payload = BudgetSetPayload(
+            provider: provider,
+            limitUSD: limitUSD,
+            clear: limitUSD == nil ? true : nil,
+            action: limitUSD == nil ? nil : action
+        )
+        return try await postControl(
+            path: "/v1/control/budget/set",
+            payload: payload,
             on: endpoint
         )
     }
