@@ -392,7 +392,7 @@ struct QuotaRing: View {
             )
         }
         return AngularGradient(
-            colors: [tint.opacity(palette.dark ? 0.68 : 0.88), tint, tint.opacity(0.94)],
+            colors: [tint.opacity(palette.dark ? 0.90 : 0.92), tint, tint],
             center: .center,
             startAngle: .degrees(0),
             endAngle: .degrees(360)
@@ -404,6 +404,8 @@ struct QuotaRing: View {
             dialBackdrop
 
             if let value {
+                // Recessed contrast groove isolates both empty track and active arc from colorful wallpapers.
+                Circle().stroke(palette.dark ? Color.black.opacity(0.36) : Color.white.opacity(0.55), lineWidth: 5.0)
                 Circle().stroke(palette.track, lineWidth: 3.5)
                 if value > 0 {
                     if easterEgg?.isQuintet == true {
@@ -452,9 +454,11 @@ struct QuotaRing: View {
                 }
             } else if provider.balance != nil {
                 // A balance has no denominator; this is an icon frame, never a fabricated progress arc.
-                Circle().stroke(identity.opacity(palette.dark ? 0.42 : 0.30), style: StrokeStyle(lineWidth: 1.3))
-                Circle().stroke(identity.opacity(palette.dark ? 0.16 : 0.12), style: StrokeStyle(lineWidth: 0.6)).padding(2.4)
+                Circle().stroke(palette.dark ? Color.black.opacity(0.32) : Color.white.opacity(0.50), lineWidth: 2.8)
+                Circle().stroke(identity.opacity(palette.dark ? 0.62 : 0.42), style: StrokeStyle(lineWidth: 1.5))
+                Circle().stroke(identity.opacity(palette.dark ? 0.22 : 0.15), style: StrokeStyle(lineWidth: 0.6)).padding(2.4)
             } else if provider.meterKind == .activity && provider.status == "LIVE" {
+                Circle().stroke(palette.dark ? Color.black.opacity(0.32) : Color.white.opacity(0.50), lineWidth: 3.2)
                 if easterEgg?.isPrism == true {
                     Circle().stroke(
                         AngularGradient(colors: prismSpectrumColors(dark: palette.dark), center: .center),
@@ -466,11 +470,11 @@ struct QuotaRing: View {
                     ).padding(2.8)
                 } else {
                     let ringTint = provider.breakerOpen == true ? palette.low : identity
-                    Circle().stroke(ringTint.opacity(palette.dark ? 0.50 : 0.38), style: StrokeStyle(lineWidth: 1.5))
-                    Circle().stroke(ringTint.opacity(palette.dark ? 0.18 : 0.14), style: StrokeStyle(lineWidth: 0.6)).padding(2.5)
+                    Circle().stroke(ringTint.opacity(palette.dark ? 0.68 : 0.48), style: StrokeStyle(lineWidth: 1.6))
+                    Circle().stroke(ringTint.opacity(palette.dark ? 0.24 : 0.16), style: StrokeStyle(lineWidth: 0.6)).padding(2.5)
                 }
             } else {
-                Circle().stroke(palette.secondary.opacity(0.28), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [1, 4]))
+                Circle().stroke(palette.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [1, 4]))
             }
 
             AgentGlyph(id: provider.id, color: identity.opacity(stale ? 0.65 : 1), dark: palette.dark)
@@ -501,33 +505,38 @@ struct QuotaRing: View {
 
     @ViewBuilder
     private var dialBackdrop: some View {
+        let baseWell = palette.dark ? Color.black.opacity(0.32) : Color.white.opacity(0.76)
         let fillGradient = RadialGradient(
             colors: palette.dark
-                ? [identity.opacity(0.16), identity.opacity(0.065)]
-                : [Color.white.opacity(0.84), identity.opacity(0.065)],
+                ? [identity.opacity(0.20), identity.opacity(0.05)]
+                : [Color.white.opacity(0.86), identity.opacity(0.08)],
             center: .center,
             startRadius: 2,
             endRadius: diameter * 0.42
         )
         let rimColor: Color = {
             if case .aurum = easterEgg {
-                return champagneGoldColors(dark: palette.dark)[0].opacity(palette.dark ? 0.55 : 0.48)
+                return champagneGoldColors(dark: palette.dark)[0].opacity(palette.dark ? 0.58 : 0.48)
             }
             if easterEgg?.isHexa == true {
-                return identity.opacity(palette.dark ? 0.48 : 0.36)
+                return identity.opacity(palette.dark ? 0.54 : 0.38)
             }
-            return palette.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
+            return palette.dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
         }()
         if easterEgg?.isHexa == true {
-            RoundedHexagonShape(cornerRadius: 3.4)
-                .fill(fillGradient)
-                .overlay(RoundedHexagonShape(cornerRadius: 3.4).stroke(rimColor, lineWidth: 1.0))
-                .padding(6.2)
+            ZStack {
+                RoundedHexagonShape(cornerRadius: 3.4).fill(baseWell)
+                RoundedHexagonShape(cornerRadius: 3.4).fill(fillGradient)
+            }
+            .overlay(RoundedHexagonShape(cornerRadius: 3.4).stroke(rimColor, lineWidth: 1.0))
+            .padding(6.2)
         } else {
-            Circle()
-                .fill(fillGradient)
-                .overlay(Circle().stroke(rimColor, lineWidth: (easterEgg?.isGoldNumeral == true) ? 0.9 : 0.5))
-                .padding(7)
+            ZStack {
+                Circle().fill(baseWell)
+                Circle().fill(fillGradient)
+            }
+            .overlay(Circle().stroke(rimColor, lineWidth: (easterEgg?.isGoldNumeral == true) ? 0.9 : 0.6))
+            .padding(7)
         }
     }
 

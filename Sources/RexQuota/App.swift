@@ -574,7 +574,7 @@ struct Palette {
     var background: Color { dark ? Color(red: 0.085, green: 0.10, blue: 0.125) : Color(red: 0.97, green: 0.97, blue: 0.965) }
     var card: Color { dark ? Color.white.opacity(0.035) : Color.white.opacity(0.9) }
     var border: Color { dark ? Color.white.opacity(0.10) : Color.black.opacity(0.055) }
-    var track: Color { dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08) }
+    var track: Color { dark ? Color.white.opacity(0.18) : Color.black.opacity(0.12) }
     var accent: Color { Color(red: 0.35, green: 0.51, blue: 0.93) }
     // Amber is the one low-quota signal across rings, dots and detail rows. Dark mode
     // uses a brighter amber; light mode uses a deeper cognac so it stays legible.
@@ -613,24 +613,24 @@ func providerColor(_ id: String, dark: Bool = true) -> Color {
         }
     }
     switch id {
-    case "claude": return Color(red: 0.78, green: 0.48, blue: 0.35)
-    case "codex": return Color(red: 0.27, green: 0.61, blue: 0.53)
-    case "agy": return Color(red: 0.45, green: 0.52, blue: 0.94)
-    case "grok": return Color(red: 0.58, green: 0.54, blue: 0.68)
-    case "deepseek": return Color(red: 0.31, green: 0.52, blue: 0.87)
-    case "gemini": return Color(red: 0.35, green: 0.64, blue: 0.98)
-    case "qwen": return Color(red: 0.56, green: 0.42, blue: 0.95)
-    case "kimi": return Color(red: 0.24, green: 0.74, blue: 0.88)
-    case "zai": return Color(red: 0.35, green: 0.55, blue: 0.94)
-    case "minimax": return Color(red: 0.93, green: 0.35, blue: 0.48)
-    case "mimo": return Color(red: 0.95, green: 0.51, blue: 0.23)
-    case "ollama": return Color(red: 0.70, green: 0.73, blue: 0.77)
+    case "claude": return Color(red: 0.90, green: 0.57, blue: 0.42)
+    case "codex": return Color(red: 0.34, green: 0.78, blue: 0.68)
+    case "agy": return Color(red: 0.55, green: 0.62, blue: 1.00)
+    case "grok": return Color(red: 0.72, green: 0.67, blue: 0.84)
+    case "deepseek": return Color(red: 0.38, green: 0.68, blue: 1.00)
+    case "gemini": return Color(red: 0.42, green: 0.72, blue: 1.00)
+    case "qwen": return Color(red: 0.66, green: 0.54, blue: 1.00)
+    case "kimi": return Color(red: 0.30, green: 0.82, blue: 0.95)
+    case "zai": return Color(red: 0.44, green: 0.66, blue: 1.00)
+    case "minimax": return Color(red: 0.98, green: 0.44, blue: 0.56)
+    case "mimo": return Color(red: 0.99, green: 0.58, blue: 0.30)
+    case "ollama": return Color(red: 0.80, green: 0.83, blue: 0.88)
     default:
         let fallback: [Color] = [
-            Color(red: 0.42, green: 0.64, blue: 0.92),
-            Color(red: 0.66, green: 0.52, blue: 0.90),
-            Color(red: 0.36, green: 0.72, blue: 0.64),
-            Color(red: 0.86, green: 0.56, blue: 0.38)
+            Color(red: 0.48, green: 0.72, blue: 0.98),
+            Color(red: 0.72, green: 0.58, blue: 0.96),
+            Color(red: 0.40, green: 0.80, blue: 0.72),
+            Color(red: 0.94, green: 0.62, blue: 0.44)
         ]
         let hash = id.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
         return fallback[abs(hash) % fallback.count]
