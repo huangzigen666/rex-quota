@@ -295,5 +295,57 @@ extension QuotaTests {
         let prefRes = try await authedClient.preferAgyAccount("account2", on: ep3)
         try expect(prefRes.ok && prefRes.accountID == "account2" && prefRes.previousAccountID == "default", "preferAgyAccount decodes response")
         try expect(transport.postedRequests.last?.token == "clhub_tok_unit_test_999999", "control POST must attach local bridge token")
+
+        // 8. Rail status badge projection priority: breakers > budget exceeded/warning > burn > info.
+        func decodeSnap(
+            mode: String = "full_bridge",
+            burnStatus: String = "idle",
+            req24h: Int = 0,
+            budgetActive: Bool = false,
+            dailyUSD: String = "null",
+            spentUSD: Double = 0.0,
+            dailyWarn: Bool = false,
+            dailyExceeded: Bool = false,
+            openBreakers: Int = 0,
+            openProviders: [String] = []
+        ) throws -> KernelHUDSnapshot {
+            let provJSON = openProviders.map { "\"\($0)\"" }.joined(separator: ",")
+            let raw = """
+            {
+              "schema_version": 2,
+              "generated_at": 1765280100.0,
+              "kernel": {"mode": "\(mode)", "pid": 1, "version": "0.8.0", "active_requests": 0, "warm_pool_hit_rate": 0.0, "capabilities": ["quota_probes"]},
+              "providers": [],
+              "burn_rate": {"active_rate_per_hour": 0.0, "rate_15m_per_hour": 0.0, "rate_60m_per_hour": 0.0, "status": "\(burnStatus)", "overall_cache_hit_percent": null, "total_requests_24h": \(req24h), "top_projects_24h": []},
+              "budget": {"active": \(budgetActive), "daily_usd": \(dailyUSD), "daily_spent_24h_usd": \(spentUSD), "daily_warning": \(dailyWarn), "daily_exceeded": \(dailyExceeded), "action": "downgrade", "warn_pct": 80},
+              "breakers": {"open_count": \(openBreakers), "open_providers": [\(provJSON)]}
+            }
+            """
+            return try JSONDecoder().decode(KernelHUDSnapshot.self, from: Data(raw.utf8))
+        }
+
+        let bBreaker = try decodeSnap(burnStatus: "burn", req24h: 10, budgetActive: true, dailyUSD: "5.0", spentUSD: 6.0, dailyWarn: true, dailyExceeded: true, openBreakers: 2, openProviders: ["deepseek", "gemini"]).railBadges()
+        try expect(bBreaker.hasAlert && bBreaker.primaryPill?.label == "熔断 2" && bBreaker.primaryPill?.isAlert == true, "open breakers must take top rail badge priority")
+
+        let bExceeded = try decodeSnap(burnStatus: "watch", budgetActive: true, dailyUSD: "5.0", spentUSD: 5.5, dailyWarn: true, dailyExceeded: true).railBadges()
+        try expect(bExceeded.hasAlert && bExceeded.primaryPill?.label == "预算超限", "budget exceeded must rank above burn rate")
+
+        let bWarn = try decodeSnap(budgetActive: true, dailyUSD: "10.0", spentUSD: 8.5, dailyWarn: true).railBadges()
+        try expect(bWarn.hasAlert && bWarn.primaryPill?.label == "预算 85%" && bWarn.budgetPercent == 85, "budget warning must display rounded percent")
+
+        let bBurn = try decodeSnap(burnStatus: "burn", req24h: 18).railBadges()
+        try expect(bBurn.hasAlert && bBurn.primaryPill?.label == "速率偏高" && bBurn.isBurnElevated, "burn status must raise alert badge")
+
+        let bInfoBudget = try decodeSnap(burnStatus: "safe", req24h: 12, budgetActive: true, dailyUSD: "10.0", spentUSD: 4.0).railBadges()
+        try expect(!bInfoBudget.hasAlert && bInfoBudget.primaryPill?.label == "预算 40%" && bInfoBudget.primaryPill?.isAlert == false, "healthy active budget shows calm pill")
+
+        let bInfoCalls = try decodeSnap(mode: "full_bridge", burnStatus: "idle", req24h: 3, spentUSD: 0.0072).railBadges()
+        try expect(!bInfoCalls.hasAlert && bInfoCalls.primaryPill?.label == "24h·3次", "24h ledger calls show calm count pill")
+
+        let bIdleFull = try decodeSnap(mode: "full_bridge", burnStatus: "idle", req24h: 0).railBadges()
+        try expect(!bIdleFull.hasAlert && bIdleFull.primaryPill?.label == "内核就绪", "idle full_bridge shows ready pill")
+
+        let bIdleSidecar = try decodeSnap(mode: "readonly_sidecar", burnStatus: "idle", req24h: 0).railBadges()
+        try expect(!bIdleSidecar.hasAlert && bIdleSidecar.primaryPill == nil, "idle sidecar with no data stays quiet")
     }
 }

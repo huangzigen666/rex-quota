@@ -382,6 +382,152 @@ public struct KernelBreakersSummary: Codable, Sendable, Equatable {
     }
 }
 
+// MARK: - Rail Status Badge Projection
+
+/// Compact badge projected onto the 88 pt desktop `QuotaRail`.
+public struct KernelRailPill: Sendable, Equatable {
+    public let label: String
+    public let icon: String
+    public let isAlert: Bool
+
+    public init(label: String, icon: String, isAlert: Bool) {
+        self.label = label
+        self.icon = icon
+        self.isAlert = isAlert
+    }
+}
+
+/// Unified projection of `burn_rate`, `budget`, and `breakers` for `QuotaRail` badges and popovers.
+public struct KernelRailBadges: Sendable, Equatable {
+    public let primaryPill: KernelRailPill?
+    public let hasAlert: Bool
+    public let openBreakerCount: Int
+    public let openBreakerProviders: [String]
+    public let budgetPercent: Int?
+    public let budgetSummary: String
+    public let burnStatusLabel: String
+    public let isBurnElevated: Bool
+    public let tooltipSummary: String
+
+    public init(
+        primaryPill: KernelRailPill?,
+        hasAlert: Bool,
+        openBreakerCount: Int,
+        openBreakerProviders: [String],
+        budgetPercent: Int?,
+        budgetSummary: String,
+        burnStatusLabel: String,
+        isBurnElevated: Bool,
+        tooltipSummary: String
+    ) {
+        self.primaryPill = primaryPill
+        self.hasAlert = hasAlert
+        self.openBreakerCount = openBreakerCount
+        self.openBreakerProviders = openBreakerProviders
+        self.budgetPercent = budgetPercent
+        self.budgetSummary = budgetSummary
+        self.burnStatusLabel = burnStatusLabel
+        self.isBurnElevated = isBurnElevated
+        self.tooltipSummary = tooltipSummary
+    }
+}
+
+extension KernelHUDSnapshot {
+    /// Project `breakers`, `budget`, and `burn_rate` into a priority-ordered rail badge and popover summary.
+    public func railBadges() -> KernelRailBadges {
+        let openCount = max(0, breakers.openCount)
+        let openProviders = breakers.openProviders
+
+        let budgetPercent: Int?
+        if budget.active, let limit = budget.dailyUSD, limit > 0 {
+            budgetPercent = max(0, Int((budget.dailySpent24hUSD / limit * 100.0).rounded()))
+        } else {
+            budgetPercent = nil
+        }
+
+        let spentText = Self.formatUSD(budget.dailySpent24hUSD)
+        let budgetSummary: String
+        if budget.active, let limit = budget.dailyUSD, limit > 0 {
+            let pctPart = budgetPercent.map { " (\($0)%)" } ?? ""
+            budgetSummary = "预算 \(spentText) / \(Self.formatUSD(limit))\(pctPart)"
+        } else if budget.dailySpent24hUSD > 0 {
+            budgetSummary = "24h 花费 \(spentText)"
+        } else {
+            budgetSummary = "预算未启用"
+        }
+
+        let normalizedBurn = burnRate.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let burnStatusLabel: String
+        let isBurnElevated: Bool
+        switch normalizedBurn {
+        case "burn":
+            burnStatusLabel = "消耗偏高"
+            isBurnElevated = true
+        case "watch":
+            burnStatusLabel = "偏快"
+            isBurnElevated = true
+        case "safe":
+            burnStatusLabel = "平稳"
+            isBurnElevated = false
+        default:
+            burnStatusLabel = "静默"
+            isBurnElevated = false
+        }
+
+        let hasAlert = openCount > 0 || budget.dailyExceeded || budget.dailyWarning || isBurnElevated
+
+        let primaryPill: KernelRailPill?
+        if openCount > 0 {
+            primaryPill = KernelRailPill(label: "熔断 \(openCount)", icon: "bolt.slash.fill", isAlert: true)
+        } else if budget.dailyExceeded {
+            primaryPill = KernelRailPill(label: "预算超限", icon: "dollarsign.circle.fill", isAlert: true)
+        } else if budget.dailyWarning {
+            let pctLabel = budgetPercent.map { "预算 \($0)%" } ?? "预算预警"
+            primaryPill = KernelRailPill(label: pctLabel, icon: "dollarsign.circle.fill", isAlert: true)
+        } else if normalizedBurn == "burn" {
+            primaryPill = KernelRailPill(label: "速率偏高", icon: "flame.fill", isAlert: true)
+        } else if normalizedBurn == "watch" {
+            primaryPill = KernelRailPill(label: "速率偏快", icon: "flame.fill", isAlert: true)
+        } else if let pct = budgetPercent {
+            primaryPill = KernelRailPill(label: "预算 \(pct)%", icon: "dollarsign.circle", isAlert: false)
+        } else if burnRate.totalRequests24h > 0 {
+            primaryPill = KernelRailPill(label: "24h·\(burnRate.totalRequests24h)次", icon: "gauge.with.dots.needle.33percent", isAlert: false)
+        } else if kernel.mode == .fullBridge {
+            primaryPill = KernelRailPill(label: "内核就绪", icon: "bolt.horizontal.circle", isAlert: false)
+        } else {
+            primaryPill = nil
+        }
+
+        var parts: [String] = []
+        if openCount > 0 {
+            let names = openProviders.isEmpty ? "\(openCount) 项" : openProviders.joined(separator: ", ")
+            parts.append("熔断：\(names)")
+        } else {
+            parts.append("熔断正常")
+        }
+        parts.append(budgetSummary)
+        parts.append("速率：\(burnStatusLabel)（24h \(burnRate.totalRequests24h) 次）")
+
+        return KernelRailBadges(
+            primaryPill: primaryPill,
+            hasAlert: hasAlert,
+            openBreakerCount: openCount,
+            openBreakerProviders: openProviders,
+            budgetPercent: budgetPercent,
+            budgetSummary: budgetSummary,
+            burnStatusLabel: burnStatusLabel,
+            isBurnElevated: isBurnElevated,
+            tooltipSummary: parts.joined(separator: " · ")
+        )
+    }
+
+    private static func formatUSD(_ value: Double) -> String {
+        if value >= 10 { return String(format: "$%.2f", value) }
+        if value >= 0.01 || value == 0 { return String(format: "$%.2f", value) }
+        return String(format: "$%.4f", value)
+    }
+}
+
 // MARK: - Control Mutation DTO
 
 public struct KernelControlResult: Codable, Sendable, Equatable {

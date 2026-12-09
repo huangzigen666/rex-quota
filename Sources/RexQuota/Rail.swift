@@ -651,6 +651,9 @@ struct QuotaRail: View {
     var busy = false
     var message: String? = nil
     var hideDisconnected = false
+    var kernelSnapshot: KernelHUDSnapshot? = nil
+    var kernelCanMutate = false
+    var resetKernelBreaker: (() -> Void)? = nil
     var toggleMode: (() -> Void)?
     var toggleTheme: (() -> Void)?
     var refresh: (() -> Void)?
@@ -667,7 +670,13 @@ struct QuotaRail: View {
     private var popoverEdge: Edge { dockController.dock == .left ? .trailing : .leading }
     private var hasPendingUpdate: Bool { !demo && !previewSolid && updates.pending != nil }
     private var burnReport: BurnRateReport? { (demo || previewSolid) ? nil : dockController.keyStore?.burnRateReport }
+    private var effectiveKernelSnapshot: KernelHUDSnapshot? {
+        if let kernelSnapshot { return (demo && !previewSolid) ? nil : kernelSnapshot }
+        return (demo || previewSolid) ? nil : dockController.keyStore?.kernelState.lastSnapshot
+    }
+    private var kernelBadges: KernelRailBadges? { effectiveKernelSnapshot?.railBadges() }
     private var hasSpike: Bool { burnReport?.spike != nil }
+    private var hasHeaderAlert: Bool { hasSpike || (kernelBadges?.hasAlert == true) }
     private var visibleProviders: [ProviderSnapshot] {
         guard hideDisconnected && !demo && !previewSolid else { return snapshot.providers }
         let disconnected: Set<String> = ["NOT_CONNECTED", "UNSUPPORTED", "NEEDS_AUTH", "BLOCKED_INPUT", "BLOCKED_PERMISSION"]
@@ -676,6 +685,13 @@ struct QuotaRail: View {
     }
     // Only a failed read raises the aggregate state; a bucket that is merely due for its next read keeps its value.
     private var hasRefreshIssue: Bool { snapshot.providers.contains { $0.refreshIssue != nil } }
+    private var headerOverviewHelp: String {
+        if let kb = kernelBadges {
+            let spikePrefix = hasSpike ? "检测到近 5m 消耗激增 · " : ""
+            return "本机 CLI 与内核总览 · \(spikePrefix)\(kb.tooltipSummary)"
+        }
+        return hasSpike ? "本机 CLI 总览 · 检测到近 5m 消耗激增" : "本机 CLI 总览（近 24h 跨 CLI 占比与活跃项目）"
+    }
     var body: some View {
         VStack(spacing: 9) {
             HStack(spacing: 4) {
@@ -690,20 +706,50 @@ struct QuotaRail: View {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "chart.bar.fill")
                                 .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(hasSpike ? palette.low : palette.secondary)
+                                .foregroundStyle(hasHeaderAlert ? palette.low : palette.secondary)
                                 .frame(width: 18, height: 18)
-                            if hasSpike {
+                            if hasHeaderAlert {
                                 Circle().fill(palette.low).frame(width: 4.5, height: 4.5)
                                     .overlay(Circle().stroke(palette.background, lineWidth: 1))
                             }
                         }
                     }
                     .buttonStyle(.plain)
-                    .help(hasSpike ? "本机 CLI 总览 · 检测到近 5m 消耗激增" : "本机 CLI 总览（近 24h 跨 CLI 占比与活跃项目）")
+                    .help(headerOverviewHelp)
                 }
-            }.frame(height: 20).help(demo ? "设计预览 · 以下均为演示数据" : "拖拽移动竖条；点击右侧图标查看本机 CLI 总览")
+            }.frame(height: 20).help(demo ? "设计预览 · 以下均为演示数据" : "拖拽移动竖条；点击右侧图标查看本机 CLI 与内核总览")
             VStack(spacing: 3) {
                 ForEach(visibleProviders) { RailNode(provider: $0, now: now, palette: palette) }
+            }
+            if let kb = kernelBadges, let pill = kb.primaryPill {
+                Button { showGlobalUsage.toggle() } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: pill.icon)
+                            .font(.system(size: 7.5, weight: .semibold))
+                        Text(pill.label)
+                            .font(.system(size: 8, weight: pill.isAlert ? .semibold : .medium))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(pill.isAlert ? palette.low : palette.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .frame(maxWidth: 64)
+                    .background(
+                        pill.isAlert ? palette.low.opacity(palette.dark ? 0.16 : 0.12) : palette.inset,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(
+                            pill.isAlert ? palette.low.opacity(0.42) : palette.border,
+                            lineWidth: 0.75
+                        )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("\(kb.tooltipSummary)（点击查看内核与 CLI 详情）")
+                .accessibilityLabel("内核状态：\(pill.label)，\(kb.tooltipSummary)")
             }
             Rectangle().fill(palette.border).frame(width: 30, height: 1)
             HStack(spacing: 12) {
@@ -738,7 +784,13 @@ struct QuotaRail: View {
             }
             .overlay(RoundedRectangle(cornerRadius: 27).stroke(palette.border, lineWidth: 1))
             .popover(isPresented: $showGlobalUsage, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
-                GlobalUsagePopover(report: burnReport, palette: palette)
+                GlobalUsagePopover(
+                    report: burnReport,
+                    kernelSnapshot: effectiveKernelSnapshot,
+                    kernelCanMutate: kernelCanMutate || (dockController.keyStore?.kernelState.canMutate ?? false),
+                    resetKernelBreaker: resetKernelBreaker ?? { dockController.keyStore?.resetKernelBreaker() },
+                    palette: palette
+                )
             }
             .popover(isPresented: $showOptions, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
                 RailOptions(palette: palette, demo: demo,
@@ -755,6 +807,9 @@ struct QuotaRail: View {
 
 struct GlobalUsagePopover: View {
     let report: BurnRateReport?
+    var kernelSnapshot: KernelHUDSnapshot? = nil
+    var kernelCanMutate = false
+    var resetKernelBreaker: (() -> Void)? = nil
     let palette: Palette
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -770,7 +825,14 @@ struct GlobalUsagePopover: View {
                     Text(badge.label)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(badge.isWarn ? palette.low : palette.secondary)
+                } else if let kb = kernelSnapshot?.railBadges() {
+                    Text(kb.burnStatusLabel)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(kb.isBurnElevated ? palette.low : palette.secondary)
                 }
+            }
+            if let kSnap = kernelSnapshot {
+                kernelStatusCard(kSnap)
             }
             if let report, (!report.cliShares.isEmpty || report.spike != nil) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -916,6 +978,106 @@ struct GlobalUsagePopover: View {
         }
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(palette.border, lineWidth: 1))
         .preferredColorScheme(palette.dark ? .dark : .light)
+    }
+
+    @ViewBuilder
+    private func kernelStatusCard(_ snap: KernelHUDSnapshot) -> some View {
+        let kb = snap.railBadges()
+        let modeTitle = snap.kernel.mode == .fullBridge ? "clhub 完整内核" : "只读 Sidecar"
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(modeTitle) v\(snap.kernel.version)")
+                    .font(.system(size: 9.5, weight: .semibold)).tracking(0.6)
+                    .foregroundStyle(palette.secondary)
+                Spacer(minLength: 4)
+                Text(kb.hasAlert ? "需关注" : "正常")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(kb.hasAlert ? palette.low : palette.accent)
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "flame")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(kb.isBurnElevated ? palette.low : palette.secondary)
+                    .frame(width: 12)
+                Text("速率 · \(kb.burnStatusLabel)")
+                    .font(.system(size: 10.5, weight: kb.isBurnElevated ? .semibold : .medium))
+                    .foregroundStyle(kb.isBurnElevated ? palette.low : palette.ink)
+                Spacer(minLength: 4)
+                let hitPart = snap.burnRate.overallCacheHitPercent.map { " · 缓存 \(Int($0.rounded()))%" } ?? ""
+                Text("24h \(snap.burnRate.totalRequests24h) 次\(hitPart)")
+                    .font(.system(size: 10)).monospacedDigit()
+                    .foregroundStyle(palette.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    let budgetWarn = snap.budget.dailyExceeded || snap.budget.dailyWarning
+                    Image(systemName: "dollarsign.circle")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(budgetWarn ? palette.low : palette.secondary)
+                        .frame(width: 12)
+                    Text(kb.budgetSummary)
+                        .font(.system(size: 10.5, weight: budgetWarn ? .semibold : .medium)).monospacedDigit()
+                        .foregroundStyle(budgetWarn ? palette.low : palette.ink)
+                    Spacer(minLength: 4)
+                    if snap.budget.active {
+                        Text(snap.budget.action)
+                            .font(.system(size: 9))
+                            .foregroundStyle(palette.secondary)
+                    }
+                }
+                if let pct = kb.budgetPercent {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(palette.track)
+                            Capsule()
+                                .fill((snap.budget.dailyExceeded || snap.budget.dailyWarning) ? palette.low : palette.accent)
+                                .frame(width: proxy.size.width * min(1.0, Double(pct) / 100.0))
+                        }
+                    }
+                    .frame(height: 3.5)
+                }
+            }
+
+            HStack(spacing: 6) {
+                let hasOpen = kb.openBreakerCount > 0
+                Image(systemName: hasOpen ? "bolt.slash.fill" : "checkmark.shield")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(hasOpen ? palette.low : palette.secondary)
+                    .frame(width: 12)
+                if hasOpen {
+                    let names = kb.openBreakerProviders.isEmpty
+                        ? "\(kb.openBreakerCount) 个 provider"
+                        : kb.openBreakerProviders.joined(separator: ", ")
+                    Text("熔断开启 · \(names)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.low)
+                        .lineLimit(1)
+                } else {
+                    Text("熔断器 · 全部正常")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(palette.ink)
+                }
+                Spacer(minLength: 4)
+                if hasOpen, kernelCanMutate, let resetKernelBreaker {
+                    Button {
+                        resetKernelBreaker()
+                    } label: {
+                        Text("复位")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .padding(.horizontal, 7).padding(.vertical, 2.5)
+                            .background(palette.low.opacity(0.18), in: Capsule())
+                            .overlay(Capsule().stroke(palette.low.opacity(0.45), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .help("通过 POST /v1/control/breaker/reset 复位全部熔断器")
+                }
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
