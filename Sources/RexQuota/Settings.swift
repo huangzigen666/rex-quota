@@ -33,6 +33,9 @@ struct AppSettings: View {
                     Toggle("竖条自动隐藏未接入的服务", isOn: $store.hideDisconnected).toggleStyle(.switch)
                     Text("仅自动展示已连接、近期有活跃调用或触发告警的服务；可在下方对每家单独设为「置顶 / 自动 / 隐藏」，或在竖条图标上右键切换。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
                     Rectangle().fill(palette.border).frame(height: 1)
+                    Toggle("数字光学彩蛋", isOn: $store.opticalEasterEggs).toggleStyle(.switch)
+                    Text("当服务数或读数命中 7（七色棱镜）、42（银河微星）、100%（满潮扫光）等数字时，呈现克制的表镜光学彩蛋。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                    Rectangle().fill(palette.border).frame(height: 1)
                     Toggle("自动更新", isOn: $store.automaticUpdates).toggleStyle(.switch)
                     Text("自动检查并下载新版本；退出余量时安装，不在工作时强制重启。").font(.system(size: 10)).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
@@ -59,9 +62,10 @@ struct AppSettings: View {
                     Text("只读取额度，不发送模型任务。未接通的来源不会显示假百分比。").font(.system(size: 10)).foregroundStyle(palette.secondary)
                 }
                 VStack(spacing: 0) {
-                    ForEach(Array(store.snapshot.providers.enumerated()), id: \.element.id) { idx, provider in
+                    let providers = store.catalogProviders
+                    ForEach(Array(providers.enumerated()), id: \.element.id) { idx, provider in
                         HStack(spacing: 12) {
-                            AgentGlyph(id: provider.id, color: providerColor(provider.id))
+                            AgentGlyph(id: provider.id, color: providerColor(provider.id, dark: palette.dark), dark: palette.dark)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(provider.name).font(.system(size: 12, weight: .medium))
@@ -83,7 +87,7 @@ struct AppSettings: View {
                             .controlSize(.small)
                             .frame(width: 118)
                         }.padding(.vertical, 10)
-                        if idx + 1 < store.snapshot.providers.count { Rectangle().fill(palette.border).frame(height: 1) }
+                        if idx + 1 < providers.count { Rectangle().fill(palette.border).frame(height: 1) }
                     }
                 }.padding(.horizontal, 14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
 

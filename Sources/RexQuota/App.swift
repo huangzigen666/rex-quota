@@ -10,12 +10,14 @@ private let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirect
 final class QuotaStore: ObservableObject {
     @Published var snapshot = QuotaSnapshot.disconnected
     @Published var demo = false { didSet { modeChanged() } }
+    @Published var easterEggShowcase = false
     @Published var busy = false
     @Published var message: String?
     @Published var theme = 0 { didSet { savePreferences() } }
     @Published var proxy = "" { didSet { savePreferences() } }
     @Published var automaticUpdates = true { didSet { savePreferences(); UpdateController.shared.automaticUpdatesChanged() } }
     @Published var hideDisconnected = true { didSet { savePreferences() } }
+    @Published var opticalEasterEggs = true { didSet { savePreferences() } }
     @Published var providerVisibility: [String: ProviderVisibilityMode] = [:] { didSet { savePreferences() } }
     @Published var settingsMessage: String?
     @Published var offlineUIClock: Date?
@@ -25,7 +27,44 @@ final class QuotaStore: ObservableObject {
     @Published var kernelActionBusy = false
     @Published var kernelActionMessage: String?
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
-    var displaySnapshot: QuotaSnapshot { ProcessInfo.processInfo.arguments.contains("--offline-agy") ? snapshot : demo ? demoSnapshot : snapshot }
+    var catalogProviders: [ProviderSnapshot] {
+        if let kSnap = kernelState.lastSnapshot {
+            return kSnap.mergedProviders(with: snapshot.providers)
+        }
+        return snapshot.providers
+    }
+    var displaySnapshot: QuotaSnapshot {
+        if ProcessInfo.processInfo.arguments.contains("--offline-agy") { return snapshot }
+        if easterEggShowcase { return Self.easterEggShowcaseSnapshot(at: Date()) }
+        if demo { return demoSnapshot }
+        return QuotaSnapshot(generatedAt: snapshot.generatedAt, providers: catalogProviders)
+    }
+    static func easterEggShowcaseSnapshot(at now: Date) -> QuotaSnapshot {
+        let ts = now.timeIntervalSince1970
+        func makeQuota(_ id: String, _ name: String, _ pct: Double, _ windowMin: Int = 300, reqs: Int? = nil) -> ProviderSnapshot {
+            ProviderSnapshot(
+                id: id, name: name, status: "LIVE", source: "showcase",
+                observedAt: ts, note: "数字光学彩蛋试镜",
+                windows: [QuotaWindow(id: "p", label: windowMin == 10080 ? "7d 额度" : "5h 额度", remainingPercent: pct, windowMinutes: windowMin, resetsAt: ts + 7200)],
+                meterKind: .quota, requests24h: reqs
+            )
+        }
+        let gemini = ProviderSnapshot(
+            id: "gemini", name: "Gemini", status: "LIVE", source: "showcase",
+            observedAt: ts, note: "七色棱镜 · 7 次调用",
+            windows: [], meterKind: .activity, requests24h: 7
+        )
+        return QuotaSnapshot(generatedAt: ts, providers: [
+            makeQuota("claude", "Claude", 55),
+            makeQuota("codex", "Codex", 100),
+            makeQuota("agy", "Antigravity", 77, 10080),
+            gemini,
+            makeQuota("minimax", "MiniMax", 88),
+            makeQuota("mimo", "MiMo", 66),
+            makeQuota("ollama", "Ollama", 42),
+            makeQuota("deepseek", "DeepSeek", 0)
+        ])
+    }
     @Published private var balanceSeries: DeepSeekBalanceSeries?
     func deepSeekSpend(currency: String?, at now: Date) -> BalanceSpend? {
         guard !demo, let balanceSeries, balanceSeries.currency == currency else { return nil }
@@ -105,6 +144,7 @@ final class QuotaStore: ObservableObject {
             theme = (0...2).contains(prefs.theme) ? prefs.theme : 0; proxy = prefs.proxy
             automaticUpdates = prefs.automaticUpdates ?? true
             hideDisconnected = prefs.hideDisconnected ?? true
+            opticalEasterEggs = prefs.opticalEasterEggs ?? true
             providerVisibility = prefs.providerVisibility ?? [:]
         }
         if args.contains("--offline-agy") {
@@ -419,6 +459,7 @@ final class QuotaStore: ObservableObject {
         var proxy: String
         var automaticUpdates: Bool?
         var hideDisconnected: Bool?
+        var opticalEasterEggs: Bool?
         var providerVisibility: [String: ProviderVisibilityMode]?
     }
     private func ensureDirectory() throws {
@@ -432,7 +473,7 @@ final class QuotaStore: ObservableObject {
     }
     private func savePreferences() {
         guard !ProcessInfo.processInfo.arguments.contains("--render-previews"), !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
-        do { try write(Preferences(theme: theme, proxy: proxy, automaticUpdates: automaticUpdates, hideDisconnected: hideDisconnected, providerVisibility: providerVisibility), to: stateDirectory.appendingPathComponent("preferences.json")) }
+        do { try write(Preferences(theme: theme, proxy: proxy, automaticUpdates: automaticUpdates, hideDisconnected: hideDisconnected, opticalEasterEggs: opticalEasterEggs, providerVisibility: providerVisibility), to: stateDirectory.appendingPathComponent("preferences.json")) }
         catch { settingsMessage = "外观、连接与更新设置未能保存" }
     }
     private func saveSnapshot() {
@@ -519,7 +560,23 @@ func providerColor(_ id: String, dark: Bool = true) -> Color {
         case "codex": return Color(red: 0.12, green: 0.43, blue: 0.35)
         case "agy": return Color(red: 0.30, green: 0.35, blue: 0.75)
         case "grok": return Color(red: 0.38, green: 0.32, blue: 0.47)
-        default: return Color(red: 0.15, green: 0.35, blue: 0.68)
+        case "deepseek": return Color(red: 0.15, green: 0.35, blue: 0.68)
+        case "gemini": return Color(red: 0.15, green: 0.39, blue: 0.78)
+        case "qwen": return Color(red: 0.35, green: 0.22, blue: 0.71)
+        case "kimi": return Color(red: 0.09, green: 0.49, blue: 0.60)
+        case "zai": return Color(red: 0.17, green: 0.36, blue: 0.76)
+        case "minimax": return Color(red: 0.72, green: 0.18, blue: 0.32)
+        case "mimo": return Color(red: 0.76, green: 0.33, blue: 0.08)
+        case "ollama": return Color(red: 0.28, green: 0.31, blue: 0.35)
+        default:
+            let fallback: [Color] = [
+                Color(red: 0.22, green: 0.42, blue: 0.68),
+                Color(red: 0.45, green: 0.32, blue: 0.66),
+                Color(red: 0.18, green: 0.47, blue: 0.44),
+                Color(red: 0.64, green: 0.36, blue: 0.22)
+            ]
+            let hash = id.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+            return fallback[abs(hash) % fallback.count]
         }
     }
     switch id {
@@ -527,7 +584,23 @@ func providerColor(_ id: String, dark: Bool = true) -> Color {
     case "codex": return Color(red: 0.27, green: 0.61, blue: 0.53)
     case "agy": return Color(red: 0.45, green: 0.52, blue: 0.94)
     case "grok": return Color(red: 0.58, green: 0.54, blue: 0.68)
-    default: return Color(red: 0.31, green: 0.52, blue: 0.87)
+    case "deepseek": return Color(red: 0.31, green: 0.52, blue: 0.87)
+    case "gemini": return Color(red: 0.35, green: 0.64, blue: 0.98)
+    case "qwen": return Color(red: 0.56, green: 0.42, blue: 0.95)
+    case "kimi": return Color(red: 0.24, green: 0.74, blue: 0.88)
+    case "zai": return Color(red: 0.35, green: 0.55, blue: 0.94)
+    case "minimax": return Color(red: 0.93, green: 0.35, blue: 0.48)
+    case "mimo": return Color(red: 0.95, green: 0.51, blue: 0.23)
+    case "ollama": return Color(red: 0.70, green: 0.73, blue: 0.77)
+    default:
+        let fallback: [Color] = [
+            Color(red: 0.42, green: 0.64, blue: 0.92),
+            Color(red: 0.66, green: 0.52, blue: 0.90),
+            Color(red: 0.36, green: 0.72, blue: 0.64),
+            Color(red: 0.86, green: 0.56, blue: 0.38)
+        ]
+        let hash = id.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        return fallback[abs(hash) % fallback.count]
     }
 }
 
@@ -535,7 +608,15 @@ func remainingText(_ p: ProviderSnapshot, now: Date) -> String {
     if let balance = p.balance {
         return (p.currency == "CNY" ? "¥" : p.currency == "USD" ? "$" : "") + balance
     }
-    return p.headlineRemaining(at: now).map(QuotaFormatting.percent) ?? "—"
+    if let headline = p.headlineRemaining(at: now) {
+        return QuotaFormatting.percent(headline)
+    }
+    if p.meterKind == .activity {
+        if p.breakerOpen == true { return "熔断" }
+        if let reqs = p.requests24h, reqs > 0 { return "\(reqs)次" }
+        if p.status == "LIVE" { return "在线" }
+    }
+    return "—"
 }
 
 struct ProviderRow: View {
@@ -736,15 +817,19 @@ struct LivePanel: View {
                     reveal: { controller.reveal() }).frame(width: 14, height: 44)
             } else {
             QuotaRail(snapshot: store.displaySnapshot,
-                demo: store.demo, dark: store.theme == 0 ? systemScheme == .dark : store.theme == 2,
+                demo: store.demo || store.easterEggShowcase,
+                easterEggShowcase: store.easterEggShowcase,
+                dark: store.theme == 0 ? systemScheme == .dark : store.theme == 2,
                 now: ProcessInfo.processInfo.arguments.contains("--offline-agy") ? store.offlineUIClock ?? timeline.date : timeline.date, busy: store.busy, message: store.message,
                 hideDisconnected: store.hideDisconnected,
+                opticalEasterEggs: store.opticalEasterEggs,
                 providerVisibility: store.providerVisibility,
                 setProviderVisibility: { id, mode in store.setVisibilityMode(mode, for: id) },
                 kernelSnapshot: store.kernelState.lastSnapshot,
                 kernelCanMutate: store.kernelState.canMutate,
                 resetKernelBreaker: { store.resetKernelBreaker() },
-                toggleMode: { store.demo.toggle(); store.message = nil },
+                toggleMode: { store.easterEggShowcase = false; store.demo.toggle(); store.message = nil },
+                toggleEasterEggShowcase: { store.easterEggShowcase.toggle(); if store.easterEggShowcase { store.demo = false }; store.message = nil },
                 toggleTheme: { store.theme = (store.theme + 1) % 3 },
                 refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) },
                 connections: { PanelController.shared.showSettings(store: store) })
@@ -980,7 +1065,8 @@ func exportPreviews() throws {
         ("menubar-dark", AnyView(PreviewMenuBarShowcase(dark: true, now: now))),
         ("deepseek-detail-light", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[4], now: now, palette: Palette(dark: false), previewStatic: true))),
         ("deepseek-detail-dark", AnyView(RailDetails(provider: QuotaSnapshot.demo(at: now).providers[4], now: now, palette: Palette(dark: true), previewStatic: true))),
-        ("rail-live", AnyView(RailDesignBoard(snapshot: store.snapshot, demo: false, now: now)))
+        ("rail-live", AnyView(RailDesignBoard(snapshot: store.snapshot, demo: false, now: now))),
+        ("v3-showcase-board", AnyView(V3VisualShowcaseBoard(now: now)))
     ]
     for (name, view) in views {
         let renderer = ImageRenderer(content: view); renderer.scale = 2

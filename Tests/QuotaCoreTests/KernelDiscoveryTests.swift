@@ -536,5 +536,99 @@ extension QuotaTests {
             autoHideDisconnected: true
         )
         try expect(fallbackAllHidden.map(\.id) == ["codex", "grok"], "guardrail must fall back to full list when every provider is hidden")
+
+        // 11. Dynamic provider catalog merge & meter_kind (quota / budget / activity) decoding.
+        let dynamicJSON = """
+        {
+          "schema_version": 2,
+          "generated_at": 1765280100.0,
+          "kernel": {"mode": "full_bridge", "pid": 42, "version": "0.10.0", "active_requests": 0, "warm_pool_hit_rate": 0.0, "capabilities": ["quota_probes", "burn_rate", "ledger_readonly", "control_mutations"]},
+          "providers": [
+            {
+              "id": "agy",
+              "name": "Antigravity",
+              "status": "LIVE",
+              "meter_kind": "quota",
+              "source": "sidecar:agy",
+              "observed_at": 1765280090.0,
+              "requests_24h": 5,
+              "breaker_open": false,
+              "windows": []
+            },
+            {
+              "id": "grok",
+              "name": "Grok Bot",
+              "status": "LIVE",
+              "meter_kind": "activity",
+              "source": "clhub:ledger",
+              "observed_at": 1765280090.0,
+              "requests_24h": 7,
+              "breaker_open": false,
+              "windows": []
+            },
+            {
+              "id": "qwen",
+              "name": "Qwen",
+              "status": "LIVE",
+              "meter_kind": "budget",
+              "source": "clhub:ledger+budget",
+              "observed_at": 1765280090.0,
+              "primary_window_id": "budget-24h",
+              "currency": "USD",
+              "budget_limit_usd": 5.0,
+              "budget_spent_24h_usd": 1.2,
+              "requests_24h": 12,
+              "breaker_open": false,
+              "windows": [
+                {"id": "budget-24h", "label": "24h 预算", "remaining_percent": 76.0, "window_minutes": 1440, "resets_at": null, "disabled": false, "raw_period": "24h"}
+              ]
+            },
+            {
+              "id": "zai",
+              "name": "GLM",
+              "status": "LIVE",
+              "meter_kind": "activity",
+              "source": "clhub:ledger",
+              "observed_at": 1765280090.0,
+              "requests_24h": 0,
+              "breaker_open": true,
+              "windows": []
+            },
+            {
+              "id": "ollama",
+              "name": "Ollama",
+              "status": "NOT_CONNECTED",
+              "meter_kind": "activity",
+              "source": "clhub:catalog",
+              "observed_at": null,
+              "requests_24h": 0,
+              "breaker_open": false,
+              "windows": []
+            }
+          ],
+          "burn_rate": {"active_rate_per_hour": 0.0, "rate_15m_per_hour": 0.0, "rate_60m_per_hour": 0.0, "status": "idle", "overall_cache_hit_percent": null, "total_requests_24h": 24, "top_projects_24h": []},
+          "budget": {"active": true, "daily_usd": 10.0, "daily_spent_24h_usd": 1.2, "daily_warning": false, "daily_exceeded": false, "action": "downgrade", "warn_pct": 80},
+          "breakers": {"open_count": 1, "open_providers": ["zai"]}
+        }
+        """
+        let dynSnap = try JSONDecoder().decode(KernelHUDSnapshot.self, from: Data(dynamicJSON.utf8))
+        let merged = dynSnap.mergedProviders(with: allProviders)
+        try expect(merged.map(\.id) == ["claude", "codex", "agy", "grok", "deepseek", "qwen", "zai", "ollama"], "merged catalog must keep native 5 order and append extra kernel providers")
+        let mergedGrok = merged.first { $0.id == "grok" }
+        try expect(mergedGrok?.status == "LIVE" && mergedGrok?.meterKind == .activity && mergedGrok?.requests24h == 7, "disconnected native provider must upgrade to LIVE kernel telemetry")
+        let mergedQwen = merged.first { $0.id == "qwen" }
+        try expect(mergedQwen?.meterKind == .budget && mergedQwen?.headlineRemaining(at: nowConverge) == 76.0 && mergedQwen?.budgetLimitUSD == 5.0, "budget-tier dynamic provider must expose remaining budget percent")
+        let mergedZai = merged.first { $0.id == "zai" }
+        try expect(mergedZai?.breakerOpen == true, "breaker-open dynamic provider must propagate breakerOpen")
+
+        // Visibility policy over merged 8-provider catalog: hides disconnected codex/deepseek/ollama, keeps LIVE + budget + breaker-open.
+        let mergedVisible = ProviderVisibilityPolicy.resolveVisibleProviders(
+            merged,
+            modes: [:],
+            autoHideDisconnected: true,
+            recentActiveProviderIDs: Set(merged.filter { ($0.requests24h ?? 0) > 0 }.map(\.id)),
+            alertProviderIDs: Set(dynSnap.breakers.openProviders)
+        )
+        try expect(mergedVisible.map(\.id) == ["claude", "agy", "grok", "qwen", "zai"], "auto visibility over merged catalog must hide unused services and surface active/budget/breaker providers")
     }
 }

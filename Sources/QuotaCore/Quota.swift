@@ -406,6 +406,12 @@ public enum AgyAccountRouting {
     }
 }
 
+public enum ProviderMeterKind: String, Codable, Sendable, Equatable {
+    case quota
+    case budget
+    case activity
+}
+
 public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var name: String
@@ -419,6 +425,11 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
     public var primaryWindowID: String?
     public var balance: String?
     public var currency: String?
+    public var meterKind: ProviderMeterKind?
+    public var budgetLimitUSD: Double?
+    public var budgetSpent24hUSD: Double?
+    public var requests24h: Int?
+    public var breakerOpen: Bool?
     // A failed refresh must not make the previous observation look current.
     public var refreshIssue: String?
     public var agyModel: String?
@@ -434,10 +445,12 @@ public struct ProviderSnapshot: Codable, Identifiable, Sendable, Equatable {
         let model = agyModel.map { "配置模型：\($0) · " } ?? ""
         return model + "未确认对应额度 · 权限未确认 · 账户未核验"
     }
-    public init(id: String, name: String, status: String, source: String, observedAt: Double? = nil, note: String = "", windows: [QuotaWindow] = [], primaryWindowID: String? = nil, balance: String? = nil, currency: String? = nil) {
+    public init(id: String, name: String, status: String, source: String, observedAt: Double? = nil, note: String = "", windows: [QuotaWindow] = [], primaryWindowID: String? = nil, balance: String? = nil, currency: String? = nil, meterKind: ProviderMeterKind? = nil, budgetLimitUSD: Double? = nil, budgetSpent24hUSD: Double? = nil, requests24h: Int? = nil, breakerOpen: Bool? = nil) {
         self.id = id; self.name = name; self.status = status; self.source = source; self.observedAt = observedAt
         self.note = note; self.windows = windows; self.primaryWindowID = primaryWindowID
         self.balance = balance; self.currency = currency
+        self.meterKind = meterKind; self.budgetLimitUSD = budgetLimitUSD
+        self.budgetSpent24hUSD = budgetSpent24hUSD; self.requests24h = requests24h; self.breakerOpen = breakerOpen
     }
     public var primary: QuotaWindow? {
         // Current AGY sources do not establish exact model bindings or complete constraints.

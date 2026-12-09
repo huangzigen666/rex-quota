@@ -283,6 +283,11 @@ public struct KernelProviderSnapshot: Codable, Sendable, Equatable {
     public let primaryWindowID: String?
     public let balance: String?
     public let currency: String?
+    public let meterKind: ProviderMeterKind?
+    public let budgetLimitUSD: Double?
+    public let budgetSpent24hUSD: Double?
+    public let requests24h: Int?
+    public let breakerOpen: Bool?
     public let refreshIssue: String?
     public let windows: [KernelQuotaWindow]
     public let agy: KernelAgyMetadata?
@@ -296,6 +301,11 @@ public struct KernelProviderSnapshot: Codable, Sendable, Equatable {
         case primaryWindowID = "primary_window_id"
         case balance
         case currency
+        case meterKind = "meter_kind"
+        case budgetLimitUSD = "budget_limit_usd"
+        case budgetSpent24hUSD = "budget_spent_24h_usd"
+        case requests24h = "requests_24h"
+        case breakerOpen = "breaker_open"
         case refreshIssue = "refresh_issue"
         case windows
         case agy
@@ -303,16 +313,42 @@ public struct KernelProviderSnapshot: Codable, Sendable, Equatable {
 
     /// Convert a Schema v2 kernel provider payload into `rex-quota`'s native `ProviderSnapshot`.
     public func toProviderSnapshot() -> ProviderSnapshot {
+        let resolvedNote: String = {
+            if breakerOpen == true {
+                return "clhub 熔断器已触发，请检查上游状态或复位熔断"
+            }
+            if meterKind == .budget, let limit = budgetLimitUSD {
+                let spent = budgetSpent24hUSD ?? 0
+                return String(format: "24h 预算上限 $%.2f · 已用 $%.2f", limit, spent)
+            }
+            if meterKind == .activity {
+                let reqs = requests24h ?? 0
+                if reqs > 0 {
+                    if let spent = budgetSpent24hUSD, spent > 0 {
+                        return String(format: "clhub 近 24h 调用 %d 次 · 估算 $%.2f", reqs, spent)
+                    }
+                    return "clhub 近 24h 调用 \(reqs) 次"
+                }
+                return status == "LIVE" ? "已通过 clhub 接入（无官方余量接口）" : "未在 clhub 配置密钥或暂无 24h 调用"
+            }
+            return ""
+        }()
         var snapshot = ProviderSnapshot(
             id: id,
             name: name,
             status: status,
             source: source,
             observedAt: observedAt,
+            note: resolvedNote,
             windows: windows.map { $0.toQuotaWindow() },
             primaryWindowID: primaryWindowID,
             balance: balance,
-            currency: currency
+            currency: currency,
+            meterKind: meterKind,
+            budgetLimitUSD: budgetLimitUSD,
+            budgetSpent24hUSD: budgetSpent24hUSD,
+            requests24h: requests24h,
+            breakerOpen: breakerOpen
         )
         snapshot.refreshIssue = refreshIssue
         if let agy {
@@ -339,6 +375,54 @@ public struct KernelProviderSnapshot: Codable, Sendable, Equatable {
 }
 
 extension KernelHUDSnapshot {
+    /// Merge native probes with dynamic kernel providers from `clhub` `/v1/hud/snapshot`.
+    /// Native providers keep their primary quota/balance probes while inheriting kernel activity,
+    /// breaker, and budget telemetry; disconnected native slots upgrade to LIVE kernel telemetry
+    /// when available; extra kernel providers (e.g. Qwen, GLM, Kimi, MiniMax, Ollama, Gemini)
+    /// are appended in catalog order.
+    public func mergedProviders(with nativeProviders: [ProviderSnapshot]) -> [ProviderSnapshot] {
+        let kernelByID = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
+        var merged: [ProviderSnapshot] = []
+        var seen = Set<String>()
+
+        for native in nativeProviders {
+            seen.insert(native.id)
+            guard let kp = kernelByID[native.id] else {
+                merged.append(native)
+                continue
+            }
+            let nativeDisconnected = ProviderVisibilityPolicy.disconnectedStatuses.contains(native.status) && native.observedAt == nil
+            if native.id != "agy", nativeDisconnected, kp.status == "LIVE" {
+                var upgraded = kp.toProviderSnapshot()
+                upgraded.name = native.name
+                merged.append(upgraded)
+                continue
+            }
+            var enriched = native
+            enriched.requests24h = kp.requests24h ?? native.requests24h
+            enriched.breakerOpen = (kp.breakerOpen == true) || breakers.openProviders.contains(native.id)
+            if enriched.budgetLimitUSD == nil {
+                enriched.budgetLimitUSD = kp.budgetLimitUSD
+            }
+            if enriched.budgetSpent24hUSD == nil {
+                enriched.budgetSpent24hUSD = kp.budgetSpent24hUSD
+            }
+            if enriched.meterKind == nil {
+                enriched.meterKind = kp.meterKind ?? .quota
+            }
+            merged.append(enriched)
+        }
+
+        for kp in providers where !seen.contains(kp.id) {
+            seen.insert(kp.id)
+            var dyn = kp.toProviderSnapshot()
+            if breakers.openProviders.contains(kp.id) {
+                dyn.breakerOpen = true
+            }
+            merged.append(dyn)
+        }
+        return merged
+    }
     /// Project the AGY provider from an online `full_bridge` snapshot directly into `rex-quota`'s
     /// native `ProviderSnapshot`, eliminating duplicate local `agy` CLI probing.
     /// Returns `nil` for read-only sidecar snapshots, missing/non-LIVE AGY payloads, or stale observations.

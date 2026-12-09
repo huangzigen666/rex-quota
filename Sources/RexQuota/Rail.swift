@@ -11,6 +11,15 @@ enum OfficialAssets {
     static let grok = load("grok-bot-icon")
     static let chatgpt = load("chatgpt-logo")
     static let chatgptTemplate = loadTemplate("chatgpt-template")
+    static let gemini = load("gemini-logo")
+    static let qwen = load("qwen-logo")
+    static let kimiDark = load("kimi-logo")
+    static let kimiLight = load("kimi-logo-light")
+    static let zai = load("zai-logo")
+    static let minimax = load("minimax-logo")
+    static let mimo = load("mimo-logo")
+    static let ollamaDark = load("ollama-logo-dark")
+    static let ollamaLight = load("ollama-logo-light")
     private static func load(_ name: String) -> NSImage? {
         let url = Bundle.main.url(forResource: name, withExtension: "png")
             ?? Bundle.module.url(forResource: name, withExtension: "png")
@@ -29,6 +38,12 @@ enum OfficialAssets {
 
 func compactPeriod(_ provider: ProviderSnapshot, now: Date = Date()) -> String {
     if provider.balance != nil { return "余额" }
+    if provider.meterKind == .budget { return "预算" }
+    if provider.meterKind == .activity {
+        if provider.breakerOpen == true { return "告警" }
+        if (provider.requests24h ?? 0) > 0 { return "24h" }
+        return provider.status == "LIVE" ? "API" : ""
+    }
     if provider.id == "agy" {
         guard let headline = provider.agyDisplayHeadline(at: now) else { return "" }
         switch headline.windowMinutes {
@@ -60,9 +75,184 @@ func railStatus(_ provider: ProviderSnapshot, now: Date) -> String {
     }
 }
 
+/// Living Horology 0–9 + 42 + 100 precision easter eggs.
+/// Triggers strictly on exact single digits (0–9), exact double digits (22–99), 42, and 100
+/// so everyday readouts (e.g. 68%, 83%) remain 100% pure and quiet.
+enum OpticalEasterEgg: Equatable {
+    case eclipse
+    case singularity
+    case binary(value: Int)
+    case triad(value: Int)
+    case compass(value: Int)
+    case quintet(value: Int)
+    case hexa(value: Int)
+    case prism(whisper: String)
+    case aurum(value: Int)
+    case crescendo(value: Int)
+    case answer42(whisper: String)
+    case fullTide
+
+    var isPrism: Bool {
+        if case .prism = self { return true }
+        return false
+    }
+
+    var isHexa: Bool {
+        if case .hexa = self { return true }
+        return false
+    }
+
+    var isQuintet: Bool {
+        if case .quintet = self { return true }
+        return false
+    }
+
+    var isGoldNumeral: Bool {
+        switch self {
+        case .aurum: return true
+        case .hexa(let v): return v == 66
+        case .crescendo(let v): return v == 99
+        default: return false
+        }
+    }
+
+    var whisper: String {
+        switch self {
+        case .eclipse: return "0 · 日蚀时刻 · 等待额度重置"
+        case .singularity: return "1 · 奇点微光 · 仅余星火"
+        case .binary(let v): return "\(v) · 双星对位"
+        case .triad(let v): return "\(v) · 三分刻痕"
+        case .compass(let v): return "\(v) · 四向罗盘"
+        case .quintet(let v): return "\(v) · 五瓣表圈"
+        case .hexa(let v): return "\(v) · 六棱蜂巢"
+        case .prism(let text): return text
+        case .aurum(let v): return "\(v) · 鎏金时刻"
+        case .crescendo(let v): return "\(v) · 临满张力"
+        case .answer42(let text): return text
+        case .fullTide: return "100 · 满潮时刻 · 额度已回满"
+        }
+    }
+
+    static func detect(for provider: ProviderSnapshot, now: Date) -> OpticalEasterEgg? {
+        guard provider.status == "LIVE" || provider.status == "SNAPSHOT" else { return nil }
+        if let val = provider.headlineRemaining(at: now) {
+            let rounded = Int(val.rounded())
+            if let matched = matchNumber(rounded, suffix: "剩余 \(rounded)%") {
+                return matched
+            }
+        }
+        if let reqs = provider.requests24h, reqs > 0 {
+            if let matched = matchNumber(reqs, suffix: "\(reqs) 次调用") {
+                return matched
+            }
+        }
+        return nil
+    }
+
+    private static func matchNumber(_ n: Int, suffix: String) -> OpticalEasterEgg? {
+        switch n {
+        case 0: return .eclipse
+        case 1: return .singularity
+        case 2, 22: return .binary(value: n)
+        case 3, 33: return .triad(value: n)
+        case 4, 44: return .compass(value: n)
+        case 5, 55: return .quintet(value: n)
+        case 6, 66: return .hexa(value: n)
+        case 7, 77: return .prism(whisper: "七色棱镜 · \(suffix)")
+        case 8, 88: return .aurum(value: n)
+        case 9, 99: return .crescendo(value: n)
+        case 42: return .answer42(whisper: "42 · 万物余量")
+        case 100: return .fullTide
+        default: return nil
+        }
+    }
+}
+
+/// Soft-cornered hexagonal crystal shape for the 6 / 66 inner dial easter egg.
+struct RoundedHexagonShape: Shape {
+    var cornerRadius: CGFloat = 3.2
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2
+        let vertices: [CGPoint] = (0..<6).map { i in
+            let angle = CGFloat(i) * (.pi / 3) - (.pi / 2)
+            return CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
+        }
+        var path = Path()
+        for i in 0..<6 {
+            let prev = vertices[(i + 5) % 6]
+            let curr = vertices[i]
+            let next = vertices[(i + 1) % 6]
+            let v1 = CGPoint(x: prev.x - curr.x, y: prev.y - curr.y)
+            let v2 = CGPoint(x: next.x - curr.x, y: next.y - curr.y)
+            let len1 = max(1, hypot(v1.x, v1.y))
+            let len2 = max(1, hypot(v2.x, v2.y))
+            let cr = min(cornerRadius, len1 * 0.35, len2 * 0.35)
+            let p1 = CGPoint(x: curr.x + v1.x / len1 * cr, y: curr.y + v1.y / len1 * cr)
+            let p2 = CGPoint(x: curr.x + v2.x / len2 * cr, y: curr.y + v2.y / len2 * cr)
+            if i == 0 { path.move(to: p1) } else { path.addLine(to: p1) }
+            path.addQuadCurve(to: p2, control: curr)
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Four-point sapphire prism diamond used in the header when the Prism Shell activates.
+struct PrismDiamondShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX
+        let cy = rect.midY
+        let r = min(rect.width, rect.height) / 2
+        let k = r * 0.28
+        var p = Path()
+        p.move(to: CGPoint(x: cx, y: cy - r))
+        p.addQuadCurve(to: CGPoint(x: cx + r, y: cy), control: CGPoint(x: cx + k, y: cy - k))
+        p.addQuadCurve(to: CGPoint(x: cx, y: cy + r), control: CGPoint(x: cx + k, y: cy + k))
+        p.addQuadCurve(to: CGPoint(x: cx - r, y: cy), control: CGPoint(x: cx - k, y: cy + k))
+        p.addQuadCurve(to: CGPoint(x: cx, y: cy - r), control: CGPoint(x: cx - k, y: cy - k))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Luminous sapphire dispersion spectrum (7 hues looping seamlessly, clearly legible on macOS glass).
+func prismSpectrumColors(dark: Bool) -> [Color] {
+    if dark {
+        return [
+            Color(red: 0.98, green: 0.44, blue: 0.56),
+            Color(red: 0.99, green: 0.68, blue: 0.36),
+            Color(red: 0.96, green: 0.88, blue: 0.44),
+            Color(red: 0.38, green: 0.89, blue: 0.70),
+            Color(red: 0.34, green: 0.78, blue: 0.99),
+            Color(red: 0.50, green: 0.58, blue: 0.99),
+            Color(red: 0.78, green: 0.50, blue: 0.98),
+            Color(red: 0.98, green: 0.44, blue: 0.56)
+        ]
+    }
+    return [
+        Color(red: 0.86, green: 0.28, blue: 0.40),
+        Color(red: 0.90, green: 0.48, blue: 0.16),
+        Color(red: 0.82, green: 0.66, blue: 0.14),
+        Color(red: 0.16, green: 0.66, blue: 0.48),
+        Color(red: 0.14, green: 0.54, blue: 0.84),
+        Color(red: 0.30, green: 0.38, blue: 0.86),
+        Color(red: 0.58, green: 0.30, blue: 0.84),
+        Color(red: 0.86, green: 0.28, blue: 0.40)
+    ]
+}
+
+func champagneGoldColors(dark: Bool) -> [Color] {
+    if dark {
+        return [Color(red: 1.00, green: 0.93, blue: 0.74), Color(red: 0.92, green: 0.75, blue: 0.42)]
+    }
+    return [Color(red: 0.72, green: 0.50, blue: 0.10), Color(red: 0.50, green: 0.32, blue: 0.05)]
+}
+
 struct AgentGlyph: View {
     let id: String
     let color: Color
+    var dark: Bool = true
     var body: some View {
         Group {
             switch id {
@@ -90,7 +280,7 @@ struct AgentGlyph: View {
                 if let image = OfficialAssets.grok {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
                 } else { Color.clear.help("Grok Bot 官方图标资源缺失") }
-            default:
+            case "deepseek":
                 Canvas { context, _ in
                     var whale = Path()
                     whale.move(to: CGPoint(x: 2, y: 13))
@@ -102,9 +292,50 @@ struct AgentGlyph: View {
                     context.fill(whale, with: .color(color))
                     context.fill(Path(ellipseIn: CGRect(x: 6, y: 11, width: 1.5, height: 1.5)), with: .color(.white.opacity(0.9)))
                 }
+            case "gemini":
+                if let image = OfficialAssets.gemini {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(1.2)
+                } else { monogramGlyph("G") }
+            case "qwen":
+                if let image = OfficialAssets.qwen {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(1.2)
+                } else { monogramGlyph("Q") }
+            case "kimi":
+                if let image = dark ? OfficialAssets.kimiDark : OfficialAssets.kimiLight {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(1.8)
+                } else { monogramGlyph("K") }
+            case "zai":
+                if let image = OfficialAssets.zai {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(1.2)
+                } else { monogramGlyph("Z") }
+            case "minimax":
+                if let image = OfficialAssets.minimax {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(0.8)
+                } else { monogramGlyph("M") }
+            case "mimo":
+                if let image = OfficialAssets.mimo {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(1.8)
+                } else { monogramGlyph("m") }
+            case "ollama":
+                if let image = dark ? OfficialAssets.ollamaDark : OfficialAssets.ollamaLight {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(0.8)
+                } else { monogramGlyph("O") }
+            default:
+                monogramGlyph(providerMonogram(id))
             }
         }.frame(width: 24, height: 24).foregroundStyle(color).accessibilityHidden(true)
     }
+    private func monogramGlyph(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: text.count > 1 ? 11 : 13.5, weight: .bold, design: .rounded))
+            .minimumScaleFactor(0.75)
+            .lineLimit(1)
+    }
+}
+
+private func providerMonogram(_ id: String) -> String {
+    let first = id.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1).uppercased()
+    return first.isEmpty ? "?" : first
 }
 
 // Every independent bucket can be the binding constraint. The icon and the detail list
@@ -122,46 +353,253 @@ struct QuotaRing: View {
     let now: Date
     let palette: Palette
     var diameter: CGFloat = 48
+    var opticalEasterEggs: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fullTideGleamAngle: Double = 0
+    @State private var showFullTideGleam = false
     /// One number per provider: AGY shows its weekly pool, everything else its primary window.
     private var value: Double? { provider.headlineRemaining(at: now) }
     private var stale: Bool { provider.freshness(at: now) == "STALE" }
     private var identity: Color { providerColor(provider.id, dark: palette.dark) }
     private var low: Bool { provider.hasLowQuota(at: now) }
+    private var easterEgg: OpticalEasterEgg? { opticalEasterEggs ? OpticalEasterEgg.detect(for: provider, now: now) : nil }
     private var tint: Color {
         if let value, value <= 15 { return palette.low }
         return identity
     }
+    private var ringGradient: AngularGradient {
+        if easterEgg?.isPrism == true {
+            return AngularGradient(
+                colors: prismSpectrumColors(dark: palette.dark),
+                center: .center,
+                startAngle: .degrees(0),
+                endAngle: .degrees(360)
+            )
+        }
+        if case .aurum = easterEgg {
+            let gold = champagneGoldColors(dark: palette.dark)
+            return AngularGradient(
+                colors: [gold[1], gold[0], tint, gold[0], gold[1]],
+                center: .center,
+                startAngle: .degrees(0),
+                endAngle: .degrees(360)
+            )
+        }
+        return AngularGradient(
+            colors: [tint.opacity(palette.dark ? 0.68 : 0.88), tint, tint.opacity(0.94)],
+            center: .center,
+            startAngle: .degrees(0),
+            endAngle: .degrees(360)
+        )
+    }
     var body: some View {
         ZStack {
-            Circle().fill(palette.dark ? identity.opacity(0.105) : Color.white.opacity(0.48)).padding(7)
+            // Concave horological dial backdrop: morphs to a RoundedHexagon on 6 / 66.
+            dialBackdrop
+
             if let value {
                 Circle().stroke(palette.track, lineWidth: 3.5)
-                Circle().trim(from: 0, to: value / 100)
-                    .stroke(AngularGradient(colors: [tint.opacity(palette.dark ? 0.68 : 0.88), tint, tint.opacity(0.92)], center: .center, startAngle: .degrees(0), endAngle: .degrees(360)),
-                        style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                    .rotationEffect(.degrees(-90)).opacity(stale ? 0.45 : 1)
-                    .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88), value: value)
+                if value > 0 {
+                    if easterEgg?.isQuintet == true {
+                        // 5 / 55 Quintet: 5 precision horological bezel segments.
+                        quintetRing(fraction: value / 100)
+                            .opacity(stale ? 0.45 : 1)
+                    } else {
+                        Circle().trim(from: 0, to: value / 100)
+                            .stroke(ringGradient, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90)).opacity(stale ? 0.45 : 1)
+                            .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88), value: value)
+                    }
+                    if easterEgg == .fullTide {
+                        // 100% Full Tide: subtle top sapphire specular arc.
+                        Circle().trim(from: 0.0, to: 0.14)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [.clear, Color.white.opacity(palette.dark ? 0.68 : 0.88), .clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                ),
+                                style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-115))
+                    }
+                } else if easterEgg == .eclipse {
+                    // 0% Eclipse: an unmistakable amber corona crescent at 12 o'clock.
+                    Circle().trim(from: 0.92, to: 1.0)
+                        .stroke(palette.low.opacity(0.88), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Circle().trim(from: 0.0, to: 0.08)
+                        .stroke(palette.low.opacity(0.88), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                if showFullTideGleam && !reduceMotion {
+                    Circle().trim(from: 0, to: 0.18)
+                        .stroke(
+                            LinearGradient(
+                                colors: [Color.clear, Color.white.opacity(palette.dark ? 0.78 : 0.95), Color.clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            style: StrokeStyle(lineWidth: 3.6, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90 + fullTideGleamAngle))
+                }
             } else if provider.balance != nil {
                 // A balance has no denominator; this is an icon frame, never a fabricated progress arc.
-                Circle().stroke(identity.opacity(palette.dark ? 0.38 : 0.28), style: StrokeStyle(lineWidth: 1.2))
+                Circle().stroke(identity.opacity(palette.dark ? 0.42 : 0.30), style: StrokeStyle(lineWidth: 1.3))
+                Circle().stroke(identity.opacity(palette.dark ? 0.16 : 0.12), style: StrokeStyle(lineWidth: 0.6)).padding(2.4)
+            } else if provider.meterKind == .activity && provider.status == "LIVE" {
+                if easterEgg?.isPrism == true {
+                    Circle().stroke(
+                        AngularGradient(colors: prismSpectrumColors(dark: palette.dark), center: .center),
+                        style: StrokeStyle(lineWidth: 2.4)
+                    )
+                    Circle().stroke(
+                        AngularGradient(colors: prismSpectrumColors(dark: palette.dark).map { $0.opacity(0.40) }, center: .center),
+                        style: StrokeStyle(lineWidth: 0.8)
+                    ).padding(2.8)
+                } else {
+                    let ringTint = provider.breakerOpen == true ? palette.low : identity
+                    Circle().stroke(ringTint.opacity(palette.dark ? 0.50 : 0.38), style: StrokeStyle(lineWidth: 1.5))
+                    Circle().stroke(ringTint.opacity(palette.dark ? 0.18 : 0.14), style: StrokeStyle(lineWidth: 0.6)).padding(2.5)
+                }
             } else {
                 Circle().stroke(palette.secondary.opacity(0.28), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [1, 4]))
             }
-            AgentGlyph(id: provider.id, color: identity.opacity(stale ? 0.65 : 1))
+
+            AgentGlyph(id: provider.id, color: identity.opacity(stale ? 0.65 : 1), dark: palette.dark)
+
+            // Subtle horological micro-markers for 1, 2/22, 3/33, 4/44, 9/99, 42.
+            easterEggMicroAccents
+
             if provider.id == "agy", let active = provider.agyActiveAccount, active != "default" {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)
                     .overlay(Circle().stroke(palette.background, lineWidth: 1.5))
                     .offset(x: -diameter * 0.34, y: diameter * 0.34)
             }
-            if stale || low || (value != nil && value! <= 15) {
+            if stale || low || provider.breakerOpen == true || (value != nil && value! <= 15) {
                 Circle().fill(palette.low).frame(width: 5, height: 5)
                     .overlay(Circle().stroke(palette.background, lineWidth: 2))
                     .offset(x: diameter * 0.34, y: diameter * 0.34)
             }
         }.padding(2).frame(width: diameter, height: diameter)
+        .onChange(of: value) { oldValue, newValue in
+            guard opticalEasterEggs, !reduceMotion,
+                  let newValue, Int(newValue.rounded()) == 100,
+                  oldValue.map({ Int($0.rounded()) }) != 100 else { return }
+            triggerFullTideSweep()
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(provider.name)\(provider.id == "agy" ? (provider.agyActiveAccount.map { "（\($0)）" } ?? "") : "") \(value.map(QuotaFormatting.percent) ?? "未接入")\(provider.id == "agy" ? (provider.agyDisplayHeadline(at: now).map { "，\($0.label)额度剩余" } ?? "") : "")")
+    }
+
+    @ViewBuilder
+    private var dialBackdrop: some View {
+        let fillGradient = RadialGradient(
+            colors: palette.dark
+                ? [identity.opacity(0.16), identity.opacity(0.065)]
+                : [Color.white.opacity(0.84), identity.opacity(0.065)],
+            center: .center,
+            startRadius: 2,
+            endRadius: diameter * 0.42
+        )
+        let rimColor: Color = {
+            if case .aurum = easterEgg {
+                return champagneGoldColors(dark: palette.dark)[0].opacity(palette.dark ? 0.55 : 0.48)
+            }
+            if easterEgg?.isHexa == true {
+                return identity.opacity(palette.dark ? 0.48 : 0.36)
+            }
+            return palette.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
+        }()
+        if easterEgg?.isHexa == true {
+            RoundedHexagonShape(cornerRadius: 3.4)
+                .fill(fillGradient)
+                .overlay(RoundedHexagonShape(cornerRadius: 3.4).stroke(rimColor, lineWidth: 1.0))
+                .padding(6.2)
+        } else {
+            Circle()
+                .fill(fillGradient)
+                .overlay(Circle().stroke(rimColor, lineWidth: (easterEgg?.isGoldNumeral == true) ? 0.9 : 0.5))
+                .padding(7)
+        }
+    }
+
+    private func quintetRing(fraction: Double) -> some View {
+        let clamped = max(0.04, min(1.0, fraction))
+        let count = 5
+        let gap = 0.022
+        let seg = max(0.008, (clamped - gap * Double(count - 1)) / Double(count))
+        return ZStack {
+            ForEach(0..<count, id: \.self) { idx in
+                let start = Double(idx) * (seg + gap)
+                let end = min(clamped, start + seg)
+                if end > start {
+                    Circle().trim(from: start, to: end)
+                        .stroke(ringGradient, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var easterEggMicroAccents: some View {
+        let jewel = palette.dark ? Color.white.opacity(0.88) : identity.opacity(0.90)
+        let r = diameter * 0.45
+        switch easterEgg {
+        case .singularity:
+            Circle().fill(jewel).frame(width: 2.8, height: 2.8)
+                .shadow(color: jewel.opacity(0.75), radius: 2)
+                .offset(y: -r)
+        case .binary:
+            Group {
+                Circle().fill(jewel).frame(width: 2.4, height: 2.4).offset(y: -r)
+                Circle().fill(jewel).frame(width: 2.4, height: 2.4).offset(y: r)
+            }
+        case .triad:
+            ForEach(0..<3, id: \.self) { i in
+                let a = Double(i) * (2 * .pi / 3) - (.pi / 2)
+                Circle().fill(jewel).frame(width: 2.3, height: 2.3)
+                    .offset(x: cos(a) * r, y: sin(a) * r)
+            }
+        case .compass:
+            ForEach(0..<4, id: \.self) { i in
+                let a = Double(i) * (.pi / 2) - (.pi / 2)
+                Rectangle().fill(jewel).frame(width: 2.4, height: 2.4)
+                    .rotationEffect(.degrees(45))
+                    .offset(x: cos(a) * r, y: sin(a) * r)
+            }
+        case .crescendo:
+            if let v = value, v > 0 {
+                let tipAngle = (v / 100.0) * 2 * .pi - (.pi / 2)
+                Circle().fill(Color.white.opacity(palette.dark ? 0.94 : 0.95))
+                    .frame(width: 3.2, height: 3.2)
+                    .shadow(color: tint.opacity(0.9), radius: 2.5)
+                    .offset(x: cos(tipAngle) * r, y: sin(tipAngle) * r)
+            }
+        case .answer42:
+            Group {
+                PrismDiamondShape().fill(jewel).frame(width: 4.4, height: 4.4)
+                    .offset(x: -diameter * 0.34, y: -diameter * 0.34)
+                PrismDiamondShape().fill(jewel).frame(width: 4.4, height: 4.4)
+                    .offset(x: diameter * 0.34, y: -diameter * 0.34)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func triggerFullTideSweep() {
+        fullTideGleamAngle = 0
+        showFullTideGleam = true
+        withAnimation(.easeInOut(duration: 0.9)) {
+            fullTideGleamAngle = 360
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(950))
+            showFullTideGleam = false
+        }
     }
 }
 
@@ -170,6 +608,7 @@ struct RailDetails: View {
     var keyStore: QuotaStore? = nil
     let now: Date
     let palette: Palette
+    var opticalEasterEggs: Bool = true
     var previewStatic: Bool = false
     var previewLocalUsage: CLIUsageDetail? = nil
     @State private var topUpIssue: String?
@@ -247,7 +686,7 @@ struct RailDetails: View {
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 12) {
-                QuotaRing(provider: provider, now: now, palette: palette, diameter: 48)
+                QuotaRing(provider: provider, now: now, palette: palette, diameter: 48, opticalEasterEggs: opticalEasterEggs)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(provider.name).font(.system(size: 17, weight: .semibold))
                     Text(railStatus(effectiveProvider, now: now)).font(.system(size: 11)).foregroundStyle(palette.secondary)
@@ -316,10 +755,64 @@ struct RailDetails: View {
             }
             let shownProvider = effectiveProvider
             let agyHeadline = shownProvider.id == "agy" ? shownProvider.agyDisplayHeadline(at: now) : nil
+            let headlineSubtitle: String = {
+                if shownProvider.balance != nil { return "可用余额" }
+                if shownProvider.meterKind == .budget { return "24h 预算剩余" }
+                if shownProvider.meterKind == .activity {
+                    if shownProvider.breakerOpen == true { return "熔断器开启" }
+                    if (shownProvider.requests24h ?? 0) > 0 { return "近 24h 调用" }
+                    return shownProvider.status == "LIVE" ? "已连接 · 无配额上限" : "尚未连接"
+                }
+                if shownProvider.id == "agy" { return agyHeadline.map { "\($0.label)额度剩余" } ?? "额度概览" }
+                return "剩余额度"
+            }()
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(remainingText(shownProvider, now: now)).font(.system(size: 32, weight: .medium, design: .rounded)).monospacedDigit()
-                Text(shownProvider.balance != nil ? "可用余额" : shownProvider.id == "agy" ? (agyHeadline.map { "\($0.label)额度剩余" } ?? "额度概览") : "剩余额度")
+                Text(headlineSubtitle)
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(palette.secondary)
+            }
+            if shownProvider.budgetLimitUSD != nil || (shownProvider.requests24h ?? 0) > 0 || shownProvider.breakerOpen == true {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("clhub 路由状态")
+                            .font(.system(size: 9, weight: .semibold)).tracking(1.0)
+                            .foregroundStyle(palette.secondary)
+                        Spacer(minLength: 4)
+                        if shownProvider.breakerOpen == true {
+                            Text("熔断中")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(palette.low)
+                        } else if let reqs = shownProvider.requests24h, reqs > 0 {
+                            Text("近 24h \(reqs) 次")
+                                .font(.system(size: 9.5, weight: .medium)).monospacedDigit()
+                                .foregroundStyle(palette.secondary)
+                        }
+                    }
+                    if let limit = shownProvider.budgetLimitUSD, limit > 0 {
+                        let spent = shownProvider.budgetSpent24hUSD ?? 0
+                        Text(String(format: "24h 预算 $%.2f / $%.2f", spent, limit))
+                            .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(palette.ink)
+                    }
+                    if shownProvider.breakerOpen == true,
+                       let store = keyStore,
+                       store.kernelState.canMutate {
+                        Button {
+                            store.resetKernelBreaker()
+                        } label: {
+                            Text("复位熔断器")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.ink)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(palette.low.opacity(0.18), in: Capsule())
+                                .overlay(Capsule().stroke(palette.low.opacity(0.45), lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                        .help("通过 POST /v1/control/breaker/reset 复位熔断器")
+                    }
+                }
+                .padding(.horizontal, 11).padding(.vertical, 9)
+                .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             if provider.refreshIssue != nil {
                 Button { PanelController.shared.showSettings() } label: {
@@ -455,6 +948,22 @@ struct RailDetails: View {
             }
             if let detail = previewLocalUsage ?? keyStore?.burnRateReport?.detail(forProviderID: provider.id) {
                 providerLocalUsageCard(detail)
+            }
+            if opticalEasterEggs, let egg = OpticalEasterEgg.detect(for: effectiveProvider, now: now) {
+                HStack(spacing: 6) {
+                    if egg.isPrism {
+                        Circle()
+                            .fill(AngularGradient(colors: prismSpectrumColors(dark: palette.dark), center: .center))
+                            .frame(width: 6, height: 6)
+                    } else {
+                        Image(systemName: "sparkle")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+                    Text(egg.whisper)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.secondary)
+                }
             }
             Rectangle().fill(palette.border).frame(height: 1)
             VStack(alignment: .leading, spacing: 6) {
@@ -599,12 +1108,18 @@ struct RailNode: View {
     let provider: ProviderSnapshot
     let now: Date
     let palette: Palette
+    var opticalEasterEggs: Bool = true
     var visibilityMode: ProviderVisibilityMode = .auto
     var onSetVisibility: ((ProviderVisibilityMode) -> Void)? = nil
     @State private var hovering = false
     @State private var showDetails = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var helpSuffix: String { (thirdPartyText.map { " · " + $0 } ?? "") + (lowQuotaSummary(provider, now: now).map { " · " + $0 } ?? "") }
+    private var easterEgg: OpticalEasterEgg? { opticalEasterEggs ? OpticalEasterEgg.detect(for: provider, now: now) : nil }
+    private var helpSuffix: String {
+        (thirdPartyText.map { " · " + $0 } ?? "")
+            + (lowQuotaSummary(provider, now: now).map { " · " + $0 } ?? "")
+            + (easterEgg.map { " · " + $0.whisper } ?? "")
+    }
     private var accessibilitySuffix: String { (thirdPartyText.map { "，" + $0 } ?? "") + (lowQuotaSummary(provider, now: now).map { "，" + $0 } ?? "") }
     private var thirdPartyText: String? {
         provider.agyThirdPartyWeekly.map { "Claude/GPT 本周剩余 " + QuotaFormatting.percent($0.usableRemaining(at: now)) }
@@ -612,10 +1127,24 @@ struct RailNode: View {
     var body: some View {
         Button { showDetails.toggle() } label: {
             VStack(spacing: 2) {
-                QuotaRing(provider: provider, now: now, palette: palette)
+                QuotaRing(provider: provider, now: now, palette: palette, opticalEasterEggs: opticalEasterEggs)
                     .scaleEffect(hovering && !reduceMotion ? 1.035 : 1)
-                Text(remainingText(provider, now: now)).font(.system(size: 12.5, weight: .medium, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(provider.freshness(at: now) == "STALE" ? palette.secondary : palette.ink)
+                Group {
+                    if easterEgg?.isGoldNumeral == true && provider.freshness(at: now) != "STALE" {
+                        Text(remainingText(provider, now: now))
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: champagneGoldColors(dark: palette.dark),
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    } else {
+                        Text(remainingText(provider, now: now))
+                            .foregroundStyle(provider.freshness(at: now) == "STALE" ? palette.secondary : palette.ink)
+                    }
+                }
+                    .font(.system(size: 12.5, weight: .medium, design: .rounded)).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: remainingText(provider, now: now))
@@ -659,7 +1188,7 @@ struct RailNode: View {
                 }
             }
             .popover(isPresented: $showDetails, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
-                RailDetails(provider: provider, keyStore: PanelController.shared.keyStore, now: now, palette: palette)
+                RailDetails(provider: provider, keyStore: PanelController.shared.keyStore, now: now, palette: palette, opticalEasterEggs: opticalEasterEggs)
             }
             .onChange(of: showDetails) { _, open in PanelController.shared.holdOpen(open) }
     }
@@ -668,17 +1197,20 @@ struct RailNode: View {
 struct QuotaRail: View {
     let snapshot: QuotaSnapshot
     let demo: Bool
+    var easterEggShowcase = false
     let dark: Bool
     let now: Date
     var busy = false
     var message: String? = nil
     var hideDisconnected = false
+    var opticalEasterEggs = true
     var providerVisibility: [String: ProviderVisibilityMode] = [:]
     var setProviderVisibility: ((String, ProviderVisibilityMode) -> Void)? = nil
     var kernelSnapshot: KernelHUDSnapshot? = nil
     var kernelCanMutate = false
     var resetKernelBreaker: (() -> Void)? = nil
     var toggleMode: (() -> Void)?
+    var toggleEasterEggShowcase: (() -> Void)? = nil
     var toggleTheme: (() -> Void)?
     var refresh: (() -> Void)?
     var pin: (() -> Void)?
@@ -688,6 +1220,8 @@ struct QuotaRail: View {
     var previewSolid = false
     @State private var showOptions = false
     @State private var showGlobalUsage = false
+    @State private var prismSweepAngle: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var updates = UpdateController.shared
     @ObservedObject private var dockController = PanelController.shared
     private var palette: Palette { Palette(dark: dark) }
@@ -704,14 +1238,20 @@ struct QuotaRail: View {
     private var visibleProviders: [ProviderSnapshot] {
         guard !demo && !previewSolid else { return snapshot.providers }
         var recentActive = Set<String>()
-        if let report = burnReport {
-            for provider in snapshot.providers {
-                if let detail = report.detail(forProviderID: provider.id), detail.requestCount > 0 {
-                    recentActive.insert(provider.id)
-                }
+        var alertIDs = Set(effectiveKernelSnapshot?.breakers.openProviders ?? [])
+        for provider in snapshot.providers {
+            if (provider.requests24h ?? 0) > 0 {
+                recentActive.insert(provider.id)
+            }
+            if provider.breakerOpen == true {
+                alertIDs.insert(provider.id)
+            }
+            if let report = burnReport,
+               let detail = report.detail(forProviderID: provider.id),
+               detail.requestCount > 0 {
+                recentActive.insert(provider.id)
             }
         }
-        let alertIDs = Set(effectiveKernelSnapshot?.breakers.openProviders ?? [])
         return ProviderVisibilityPolicy.resolveVisibleProviders(
             snapshot.providers,
             modes: providerVisibility,
@@ -719,6 +1259,14 @@ struct QuotaRail: View {
             recentActiveProviderIDs: recentActive,
             alertProviderIDs: alertIDs
         )
+    }
+    private var railPrismActive: Bool {
+        guard opticalEasterEggs else { return false }
+        if easterEggShowcase { return true }
+        if visibleProviders.count >= 7 { return true }
+        let totalReqs = visibleProviders.reduce(0) { $0 + ($1.requests24h ?? 0) }
+        if totalReqs == 7 || totalReqs == 77 { return true }
+        return visibleProviders.contains { OpticalEasterEgg.detect(for: $0, now: now)?.isPrism == true }
     }
     // Only a failed read raises the aggregate state; a bucket that is merely due for its next read keeps its value.
     private var hasRefreshIssue: Bool { snapshot.providers.contains { $0.refreshIssue != nil } }
@@ -734,7 +1282,14 @@ struct QuotaRail: View {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
                     Text("余量").font(.system(size: 11, weight: .medium)).tracking(1)
-                    if demo { Circle().fill(Color(red: 0.85, green: 0.60, blue: 0.34)).frame(width: 4, height: 4) }
+                    if railPrismActive {
+                        PrismDiamondShape()
+                            .fill(LinearGradient(colors: prismSpectrumColors(dark: dark), startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 7, height: 7)
+                            .help("七色棱镜表壳已激活")
+                    } else if demo {
+                        Circle().fill(Color(red: 0.85, green: 0.60, blue: 0.34)).frame(width: 4, height: 4)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .overlay { if !previewSolid { RailDragSurface() } }
@@ -754,13 +1309,14 @@ struct QuotaRail: View {
                     .buttonStyle(.plain)
                     .help(headerOverviewHelp)
                 }
-            }.frame(height: 20).help(demo ? "设计预览 · 以下均为演示数据" : "拖拽移动竖条；点击右侧图标查看本机 CLI 与内核总览")
+            }.frame(height: 20).help(easterEggShowcase ? "数字光学彩蛋预览 · 可随时在底部菜单退出" : demo ? "设计预览 · 以下均为演示数据" : "拖拽移动竖条；点击右侧图标查看本机 CLI 与内核总览")
             VStack(spacing: 3) {
                 ForEach(visibleProviders) { provider in
                     RailNode(
                         provider: provider,
                         now: now,
                         palette: palette,
+                        opticalEasterEggs: opticalEasterEggs,
                         visibilityMode: providerVisibility[provider.id] ?? .auto,
                         onSetVisibility: (demo || previewSolid) ? nil : setProviderVisibility.map { handler in
                             { mode in handler(provider.id, mode) }
@@ -815,21 +1371,93 @@ struct QuotaRail: View {
                     }
                 }.buttonStyle(.plain).help(updates.pending.map { "外观与显示 · 发现新版本 v\($0.manifest.version) 可升级" } ?? "外观与显示")
             }.foregroundStyle(palette.secondary).frame(height: 24)
-            Text(demo ? "演示" : busy ? "同步中" : "自动")
+            Text(easterEggShowcase ? "彩蛋" : demo ? "演示" : busy ? "同步中" : "自动")
                 .font(.system(size: 7.5, weight: .medium))
                 .foregroundStyle(palette.secondary.opacity(0.85))
                 .frame(height: 9)
-                .help(demo ? "演示模式不读取账户" : hasRefreshIssue ? "后台自动更新：额度约每 60 秒，余额约每 120 秒；某来源读取失败时保留上次有效值，并会在一个同步周期内自动重试" : "后台自动更新：额度约每 60 秒，余额约每 120 秒")
+                .help(easterEggShowcase ? "数字光学彩蛋试镜模式" : demo ? "演示模式不读取账户" : hasRefreshIssue ? "后台自动更新：额度约每 60 秒，余额约每 120 秒；某来源读取失败时保留上次有效值，并会在一个同步周期内自动重试" : "后台自动更新：额度约每 60 秒，余额约每 120 秒")
         }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 88).foregroundStyle(palette.ink)
             .background {
-                if previewSolid {
+                ZStack(alignment: .top) {
+                    if previewSolid {
+                        RoundedRectangle(cornerRadius: 27, style: .continuous)
+                            .fill(LinearGradient(colors: [palette.background, palette.background.opacity(0.975)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    } else {
+                        DesktopGlass(dark: dark)
+                    }
+                    if railPrismActive {
+                        // Internal sapphire-glass top refraction aurora (clearly visible on macOS frosted glass).
+                        LinearGradient(
+                            colors: prismSpectrumColors(dark: dark),
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(height: 58)
+                        .mask(
+                            LinearGradient(
+                                colors: [Color.white, Color.white.opacity(0.38), Color.clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .blur(radius: 10)
+                        .opacity(dark ? 0.34 : 0.26)
+                        .allowsHitTesting(false)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 27, style: .continuous))
+            }
+            .overlay {
+                ZStack {
                     RoundedRectangle(cornerRadius: 27, style: .continuous)
-                        .fill(LinearGradient(colors: [palette.background, palette.background.opacity(0.975)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                } else {
-                    DesktopGlass(dark: dark)
+                        .stroke(palette.border, lineWidth: 1)
+                    // Sapphire beveled specular rim.
+                    RoundedRectangle(cornerRadius: 27, style: .continuous)
+                        .stroke(
+                            LinearGradient(
+                                colors: dark
+                                    ? [Color.white.opacity(0.22), Color.white.opacity(0.05), Color.clear, Color.white.opacity(0.08)]
+                                    : [Color.white.opacity(0.82), Color.white.opacity(0.18), Color.clear, Color.black.opacity(0.04)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.9
+                        )
+                    if railPrismActive {
+                        // Soft inner prism dispersion halo.
+                        RoundedRectangle(cornerRadius: 27, style: .continuous)
+                            .stroke(
+                                AngularGradient(
+                                    colors: prismSpectrumColors(dark: dark),
+                                    center: .center,
+                                    angle: .degrees(prismSweepAngle)
+                                ),
+                                lineWidth: 4.2
+                            )
+                            .blur(radius: 3.0)
+                            .opacity(dark ? 0.42 : 0.30)
+                            .clipShape(RoundedRectangle(cornerRadius: 27, style: .continuous))
+                        // Crisp luminous 2.2pt sapphire prism bezel.
+                        RoundedRectangle(cornerRadius: 27, style: .continuous)
+                            .stroke(
+                                AngularGradient(
+                                    colors: prismSpectrumColors(dark: dark),
+                                    center: .center,
+                                    angle: .degrees(prismSweepAngle)
+                                ),
+                                lineWidth: 2.2
+                            )
+                            .opacity(dark ? 0.94 : 0.86)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .onHover { entering in
+                guard entering, railPrismActive, !reduceMotion, !previewSolid else { return }
+                withAnimation(.easeInOut(duration: 1.6)) {
+                    prismSweepAngle += 360
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 27).stroke(palette.border, lineWidth: 1))
             .popover(isPresented: $showGlobalUsage, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
                 GlobalUsagePopover(
                     report: burnReport,
@@ -840,8 +1468,9 @@ struct QuotaRail: View {
                 )
             }
             .popover(isPresented: $showOptions, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
-                RailOptions(palette: palette, demo: demo,
+                RailOptions(palette: palette, demo: demo, easterEggShowcase: easterEggShowcase,
                     toggleMode: { showOptions = false; toggleMode?() },
+                    toggleEasterEggShowcase: toggleEasterEggShowcase.map { fn in { showOptions = false; fn() } },
                     toggleTheme: { showOptions = false; toggleTheme?() },
                     pin: { showOptions = false; pin?() },
                     connections: { showOptions = false; connections?() })
@@ -1131,7 +1760,9 @@ struct GlobalUsagePopover: View {
 struct RailOptions: View {
     let palette: Palette
     let demo: Bool
+    var easterEggShowcase: Bool = false
     var toggleMode: () -> Void
+    var toggleEasterEggShowcase: (() -> Void)? = nil
     var toggleTheme: () -> Void
     var pin: () -> Void
     var connections: () -> Void
@@ -1153,7 +1784,10 @@ struct RailOptions: View {
                 }.buttonStyle(.plain)
                 Rectangle().fill(palette.border).frame(height: 1).padding(.vertical, 4)
             }
-            option(demo ? "查看真实数据" : "设计预览", icon: "circle.lefthalf.filled", action: toggleMode)
+            option(demo && !easterEggShowcase ? "查看真实数据" : "设计预览", icon: "circle.lefthalf.filled", action: toggleMode)
+            if let toggleEasterEggShowcase {
+                option(easterEggShowcase ? "退出彩蛋预览" : "预览数字彩蛋", icon: "sparkles", action: toggleEasterEggShowcase)
+            }
             option("外观 · 系统／浅色／深色", icon: "moon", action: toggleTheme)
             option("固定到桌面", icon: "pin", action: pin)
             option("设置", icon: "gearshape", action: connections)
@@ -1252,6 +1886,112 @@ struct RailDesignBoard: View {
                 .font(.system(size: 9)).foregroundStyle(Color.gray)
         }.padding(36).frame(width: 654).foregroundStyle(Color(red: 0.16, green: 0.19, blue: 0.25))
             .background(Color(red: 0.925, green: 0.935, blue: 0.945))
+    }
+}
+
+struct V3VisualShowcaseBoard: View {
+    let now: Date
+    private var allTwelve: [ProviderSnapshot] {
+        let ts = now.timeIntervalSince1970
+        let specs: [(String, String, Double)] = [
+            ("claude", "Claude", 68),
+            ("codex", "Codex", 84),
+            ("agy", "Antigravity", 72),
+            ("grok", "Grok", 91),
+            ("deepseek", "DeepSeek", 64),
+            ("gemini", "Gemini", 79),
+            ("qwen", "Qwen", 82),
+            ("kimi", "Kimi", 74),
+            ("zai", "Z.AI", 86),
+            ("minimax", "MiniMax", 78),
+            ("mimo", "MiMo", 88),
+            ("ollama", "Ollama", 94)
+        ]
+        return specs.map { id, name, pct in
+            ProviderSnapshot(
+                id: id, name: name, status: "LIVE", source: "showcase",
+                observedAt: ts, note: "",
+                windows: [QuotaWindow(id: "p", label: "5h 额度", remainingPercent: pct, windowMinutes: 300, resetsAt: ts + 7200)],
+                meterKind: .quota
+            )
+        }
+    }
+    var body: some View {
+        let showcase = QuotaStore.easterEggShowcaseSnapshot(at: now)
+        VStack(alignment: .leading, spacing: 24) {
+            HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("余量 v3 · 官方品牌图标矩阵与 0–9 机械表光学彩蛋")
+                        .font(.system(size: 20, weight: .semibold))
+                    Text("12 家 Morandi-Jewel 色系和谐校验 + 7 色棱镜表壳（蓝宝石顶部折射极光 + 2.2pt 光晕边框）")
+                        .font(.system(size: 11)).foregroundStyle(Color.gray)
+                }
+                Spacer()
+                Text("V3 AUDIT").font(.system(size: 10, weight: .semibold)).tracking(1.6).foregroundStyle(Color.gray)
+            }
+            HStack(alignment: .top, spacing: 20) {
+                iconMatrixCard(title: "石墨 / DARK · 12 家官方图标", dark: true)
+                iconMatrixCard(title: "暖白 / LIGHT · 12 家官方图标", dark: false)
+            }
+            HStack(alignment: .top, spacing: 28) {
+                VStack(spacing: 10) {
+                    Text("DARK · 7 色棱镜表壳 + 彩蛋").font(.system(size: 9, weight: .semibold)).tracking(1.2).foregroundStyle(Color.gray)
+                    QuotaRail(snapshot: showcase, demo: true, easterEggShowcase: true, dark: true, now: now, previewSolid: true)
+                        .shadow(color: .black.opacity(0.24), radius: 18, y: 10)
+                }
+                VStack(spacing: 10) {
+                    Text("LIGHT · 7 色棱镜表壳 + 彩蛋").font(.system(size: 9, weight: .semibold)).tracking(1.2).foregroundStyle(Color.gray)
+                    QuotaRail(snapshot: showcase, demo: true, easterEggShowcase: true, dark: false, now: now, previewSolid: true)
+                        .shadow(color: .black.opacity(0.10), radius: 18, y: 10)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("0–9 + 42 + 100 精密触发规则").font(.system(size: 13, weight: .semibold))
+                    Text("仅在精确个位数 (0–9)、精确双连号 (22–99)、42 与 100 时显现，日常 68% / 83% 保持 100% 纯净。")
+                        .font(.system(size: 10.5)).foregroundStyle(Color.gray).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        legendRow("0%", "日蚀时刻 · 12 点琥珀月牙日冕")
+                        legendRow("1 / 22 / 33 / 44", "奇点 / 双星 / 三分刻痕 / 四向罗盘")
+                        legendRow("5 / 55%", "五瓣表圈 · 5 段精密分段外环")
+                        legendRow("6 / 66%", "六棱蜂巢 · 内表盘变为圆角六边形（66 鎏金）")
+                        legendRow("7 / 77 / ≥7家", "七色棱镜 · 顶部蓝宝石折射极光 + 2.2pt 七色表壳")
+                        legendRow("8 / 88%", "鎏金时刻 · 流动香槟金数字 + 暖金内圈")
+                        legendRow("9 / 99%", "临满张力 · 弧端星芒珠点（99 鎏金）")
+                        legendRow("42 / 100%", "42 双星菱芒 · 100% 满潮高光 + 单次扫光")
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.72), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        }
+        .padding(32)
+        .frame(width: 960)
+        .foregroundStyle(Color(red: 0.14, green: 0.17, blue: 0.22))
+        .background(Color(red: 0.925, green: 0.935, blue: 0.948))
+    }
+    private func iconMatrixCard(title: String, dark: Bool) -> some View {
+        let palette = Palette(dark: dark)
+        let columns = Array(repeating: GridItem(.fixed(64), spacing: 8), count: 6)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.system(size: 9.5, weight: .semibold)).tracking(1.1).foregroundStyle(palette.secondary)
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(allTwelve) { p in
+                    VStack(spacing: 4) {
+                        QuotaRing(provider: p, now: now, palette: palette, diameter: 48, opticalEasterEggs: false)
+                        Text(p.name).font(.system(size: 9, weight: .medium)).foregroundStyle(palette.ink.opacity(0.88)).lineLimit(1)
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .background(palette.background, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(palette.border, lineWidth: 1))
+    }
+    private func legendRow(_ code: String, _ desc: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(code).font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit().frame(width: 82, alignment: .leading)
+            Text(desc).font(.system(size: 10)).foregroundStyle(Color(red: 0.26, green: 0.30, blue: 0.36))
+        }
     }
 }
 
