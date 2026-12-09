@@ -194,6 +194,37 @@ struct RuntimeChecks {
         let s3 = await coordinator.state()
         try expect(s3.lastSnapshot?.breakers.openCount == 0, "coordinator updates cached snapshot after control mutation")
 
+        // Single-source AGY convergence: fresh full_bridge snapshot avoids POST /v1/control/refresh.
+        let nowConverge = Date(timeIntervalSince1970: 1765280300.0)
+        var extSnapURL = URLComponents()
+        extSnapURL.scheme = "http"; extSnapURL.host = "127.0.0.1"; extSnapURL.port = 18442; extSnapURL.path = "/v1/hud/snapshot"
+        let freshAgySnap = Data(#"{"schema_version":2,"generated_at":1765280300.0,"kernel":{"mode":"full_bridge","pid":888,"version":"0.9.0","active_requests":0,"warm_pool_hit_rate":0.0,"capabilities":["quota_probes","burn_rate","control_mutations"]},"providers":[{"id":"agy","name":"Antigravity","status":"LIVE","source":"sidecar:agy-usage-probe","observed_at":1765280270.0,"primary_window_id":null,"balance":null,"currency":null,"refresh_issue":null,"windows":[{"id":"gemini-5h","bucket_id":"gemini-5h","group_name":"Gemini Models","label":"Gemini Models · 5h","remaining_percent":84.0,"window_minutes":300,"resets_at":1765290000.0,"disabled":false,"raw_period":"5h"}],"agy":{"active_account":"default","configured_model":null,"accounts":[{"id":"default","status":"LIVE","is_active":true,"disabled":false,"note":"","cooling_models":{},"windows":[{"id":"gemini-5h","bucket_id":"gemini-5h","group_name":"Gemini Models","label":"Gemini Models · 5h","remaining_percent":84.0,"window_minutes":300,"resets_at":1765290000.0,"disabled":false,"raw_period":"5h"}]}]}}],"burn_rate":{"active_rate_per_hour":0.0,"rate_15m_per_hour":0.0,"rate_60m_per_hour":0.0,"status":"idle","overall_cache_hit_percent":null,"total_requests_24h":0,"top_projects_24h":[]},"budget":{"active":false,"daily_usd":null,"daily_spent_24h_usd":0.0,"daily_warning":false,"daily_exceeded":false,"action":"downgrade","warn_pct":80},"breakers":{"open_count":0,"open_providers":[]}}"#.utf8)
+        transport.lock.withLock { transport.map[extSnapURL.url!.absoluteString] = freshAgySnap }
+        let postsBeforeFresh = transport.lock.withLock { transport.postCount }
+        let resolvedFresh = await coordinator.resolveConvergedAgySnapshot(
+            configuredModel: "gemini-4-hydrogen-medium",
+            now: nowConverge,
+            environment: [:]
+        )
+        let postsAfterFresh = transport.lock.withLock { transport.postCount }
+        try expect(resolvedFresh.provider?.status == "LIVE" && resolvedFresh.provider?.windows.first?.remainingPercent == 84.0, "fresh full_bridge AGY converges directly")
+        try expect(postsAfterFresh == postsBeforeFresh, "fresh AGY convergence must not trigger control refresh POST")
+
+        // Stale full_bridge AGY observation triggers exactly one POST /v1/control/refresh and returns fresh snapshot.
+        var refreshURL = URLComponents()
+        refreshURL.scheme = "http"; refreshURL.host = "127.0.0.1"; refreshURL.port = 18442; refreshURL.path = "/v1/control/refresh"
+        let staleTime = Date(timeIntervalSince1970: 1765280600.0)
+        let refreshedResp = Data(#"{"ok":true,"action":"refresh","refreshed_accounts":["default"],"snapshot":{"schema_version":2,"generated_at":1765280600.0,"kernel":{"mode":"full_bridge","pid":888,"version":"0.9.0","active_requests":0,"warm_pool_hit_rate":0.0,"capabilities":["quota_probes","burn_rate","control_mutations"]},"providers":[{"id":"agy","name":"Antigravity","status":"LIVE","source":"sidecar:agy-usage-probe","observed_at":1765280595.0,"primary_window_id":null,"balance":null,"currency":null,"refresh_issue":null,"windows":[{"id":"gemini-5h","bucket_id":"gemini-5h","group_name":"Gemini Models","label":"Gemini Models · 5h","remaining_percent":61.0,"window_minutes":300,"resets_at":1765290000.0,"disabled":false,"raw_period":"5h"}],"agy":{"active_account":"default","configured_model":null,"accounts":[{"id":"default","status":"LIVE","is_active":true,"disabled":false,"note":"","cooling_models":{},"windows":[{"id":"gemini-5h","bucket_id":"gemini-5h","group_name":"Gemini Models","label":"Gemini Models · 5h","remaining_percent":61.0,"window_minutes":300,"resets_at":1765290000.0,"disabled":false,"raw_period":"5h"}]}]}}],"burn_rate":{"active_rate_per_hour":0.0,"rate_15m_per_hour":0.0,"rate_60m_per_hour":0.0,"status":"idle","overall_cache_hit_percent":null,"total_requests_24h":0,"top_projects_24h":[]},"budget":{"active":false,"daily_usd":null,"daily_spent_24h_usd":0.0,"daily_warning":false,"daily_exceeded":false,"action":"downgrade","warn_pct":80},"breakers":{"open_count":0,"open_providers":[]}}}"#.utf8)
+        transport.lock.withLock { transport.postMap[refreshURL.url!.absoluteString] = (refreshedResp, 200) }
+        let resolvedStale = await coordinator.resolveConvergedAgySnapshot(
+            configuredModel: "gemini-4-hydrogen-medium",
+            now: staleTime,
+            environment: [:]
+        )
+        let postsAfterStale = transport.lock.withLock { transport.postCount }
+        try expect(postsAfterStale == postsAfterFresh + 1, "stale AGY must invoke POST /v1/control/refresh once")
+        try expect(resolvedStale.provider?.windows.first?.remainingPercent == 61.0, "stale AGY refresh returns newly probed values")
+
         await coordinator.shutdown()
         let afterShutdown = await coordinator.state()
         try expect(afterShutdown == .idle, "shutdown resets coordinator state to idle")

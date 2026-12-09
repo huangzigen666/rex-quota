@@ -143,25 +143,38 @@ final class QuotaStore: ObservableObject {
         } catch { message = "额度记录无法读取，保留上一份结果" }
     }
     func refresh() {
-        begin(ids: QuotaSnapshot.disconnected.providers.map(\.id))
+        begin(ids: QuotaSnapshot.disconnected.providers.map(\.id), manualRefresh: true)
         scheduleLocalUsageScanIfDue(force: true)
         scheduleKernelSyncIfDue(force: true)
     }
-    /// Shows the chosen AGY account immediately from the rows already read, then re-reads.
+    /// Shows the chosen AGY account immediately from the rows already read, then syncs via full_bridge or native fallback.
     func preferAgyAccount(_ id: String) throws {
-        try AntigravityAccountControl.setPreferredAccount(id)
-        ledger.preferAgyAccount(id, at: Date())
-        snapshot = QuotaSnapshot(providers: ledger.providers)
-        begin(ids: ["agy"])
+        let now = Date()
         if kernelState.canMutate {
+            ledger.preferAgyAccount(id, at: now)
+            snapshot = QuotaSnapshot(providers: ledger.providers)
             let coordinator = kernelCoordinator
             Task { [weak self] in
-                _ = try? await coordinator.preferAgyAccount(id)
-                let latest = await coordinator.state()
-                guard let self else { return }
-                self.kernelState = latest
+                do {
+                    _ = try await coordinator.preferAgyAccount(id, now: Date())
+                    let latest = await coordinator.state()
+                    guard let self else { return }
+                    self.kernelState = latest
+                    if !self.applyConvergedAgyFromKernelState(latest, at: Date()) {
+                        self.begin(ids: ["agy"])
+                    }
+                } catch {
+                    guard let self else { return }
+                    try? AntigravityAccountControl.setPreferredAccount(id)
+                    self.begin(ids: ["agy"])
+                }
             }
+            return
         }
+        try AntigravityAccountControl.setPreferredAccount(id)
+        ledger.preferAgyAccount(id, at: now)
+        snapshot = QuotaSnapshot(providers: ledger.providers)
+        begin(ids: ["agy"])
     }
     func start() {
         guard !running else { return }; running = true
@@ -231,11 +244,28 @@ final class QuotaStore: ObservableObject {
                 self.kernelActionMessage = count > 0
                     ? "内核快照已刷新（已探测 \(count) 个 AGY 账号）"
                     : "内核快照已刷新"
-                self.begin(ids: ["agy"])
+                if !self.applyConvergedAgyFromKernelState(latest, at: Date()) {
+                    self.begin(ids: ["agy"])
+                }
             } catch {
                 self?.kernelActionMessage = "内核刷新失败：\(Self.describeKernelError(error))"
             }
         }
+    }
+    @discardableResult
+    private func applyConvergedAgyFromKernelState(_ state: KernelRuntimeState, at now: Date = Date()) -> Bool {
+        guard !demo, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return false }
+        guard let projected = KernelBridgeCoordinator.projectAgySnapshot(
+            from: state,
+            configuredModel: lastKnownAntigravityModel,
+            now: now
+        ) else { return false }
+        checkAntigravityModelChange()
+        if ledger.accept(projected, at: now) {
+            snapshot = QuotaSnapshot(providers: ledger.providers)
+            saveSnapshot()
+        }
+        return true
     }
     private static func describeKernelError(_ error: Error) -> String {
         guard let kerr = error as? KernelDiscoveryError else { return error.localizedDescription }
@@ -263,6 +293,9 @@ final class QuotaStore: ObservableObject {
             let state = await coordinator.poll(now: now)
             guard !Task.isCancelled, let self else { return }
             self.kernelState = state
+            if state.isFullBridge {
+                _ = self.applyConvergedAgyFromKernelState(state, at: Date())
+            }
             self.kernelSyncTask = nil
         }
     }
@@ -300,22 +333,42 @@ final class QuotaStore: ObservableObject {
             }
         }
     }
-    private func begin(ids: [String]) {
+    private func begin(ids: [String], manualRefresh: Bool = false) {
         guard operation == nil, !demo, !sleeping, !ids.isEmpty, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
         do { try ensureDirectory() } catch { message = "本机缓存目录不可写，未开始读取"; return }
         busy = true; message = nil
         generation += 1; let token = generation
         let revision = deepSeekRevision.value
         let client = ProviderClient(stateDirectory: stateDirectory, proxy: proxy)
+        let coordinator = kernelCoordinator
+        let agyModel = lastKnownAntigravityModel
         operation = Task { @MainActor [weak self] in
-            await withTaskGroup(of: (ProviderSnapshot, DeepSeekCredential?).self) { group in
+            await withTaskGroup(of: (ProviderSnapshot, DeepSeekCredential?, KernelRuntimeState?).self) { group in
                 for id in ids {
                     group.addTask {
-                        if id == "deepseek" { return await client.readDeepSeek() }
-                        return (await client.read(id), nil)
+                        if id == "deepseek" {
+                            let ds = await client.readDeepSeek()
+                            return (ds.snapshot, ds.credential, nil)
+                        }
+                        if id == "agy" {
+                            let resolved = await coordinator.resolveConvergedAgySnapshot(
+                                configuredModel: agyModel,
+                                forceRefreshIfStale: true,
+                                now: Date(),
+                                maxAgeSeconds: manualRefresh ? 15 : 120
+                            )
+                            if let converged = resolved.provider {
+                                return (converged, nil, resolved.state)
+                            }
+                            return (await client.read(id), nil, resolved.state)
+                        }
+                        return (await client.read(id), nil, nil)
                     }
                 }
-                for await (result, credential) in group {
+                for await (result, credential, updatedKernelState) in group {
+                    if let updatedKernelState, !Task.isCancelled, let self, self.generation == token {
+                        self.kernelState = updatedKernelState
+                    }
                     guard !Task.isCancelled, let self, self.generation == token else { group.cancelAll(); continue }
                     // A save may land while this read is in flight; its balance belongs to
                     // the previous key and must not be shown for the new one.

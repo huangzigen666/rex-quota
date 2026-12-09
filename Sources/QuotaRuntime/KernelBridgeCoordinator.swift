@@ -166,6 +166,114 @@ public actor KernelBridgeCoordinator {
         return result
     }
 
+    /// Project a fresh AGY `ProviderSnapshot` directly from a `full_bridge` runtime state,
+    /// enriching it with local rotation rules when present.
+    public nonisolated static func projectAgySnapshot(
+        from state: KernelRuntimeState,
+        configuredModel: String?,
+        now: Date = Date(),
+        maxAgeSeconds: TimeInterval = 120,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> ProviderSnapshot? {
+        guard state.isFullBridge, let snap = state.lastSnapshot else { return nil }
+        guard var projected = snap.convergedAgyProviderSnapshot(
+            configuredModel: configuredModel,
+            now: now,
+            maxAgeSeconds: maxAgeSeconds
+        ) else { return nil }
+        let activeID = projected.agyActiveAccount ?? "default"
+        let accountsForRotation: [AgyAccountSnapshot]
+        if let multi = projected.agyAccounts, !multi.isEmpty {
+            accountsForRotation = multi
+        } else {
+            accountsForRotation = [
+                AgyAccountSnapshot(
+                    id: activeID,
+                    status: projected.status,
+                    source: projected.source,
+                    observedAt: projected.observedAt,
+                    note: projected.note,
+                    windows: projected.windows,
+                    agyModel: projected.agyModel,
+                    isActive: true
+                )
+            ]
+        }
+        projected.agyRotation = AntigravitySharedState.readRotationSummary(
+            accounts: accountsForRotation,
+            activeID: activeID,
+            now: now,
+            environment: environment
+        )
+        return projected
+    }
+
+    /// Resolve AGY quota from `full_bridge` when online, avoiding duplicate local `agy` CLI probes.
+    /// Returns `(provider: nil, state)` whenever `full_bridge` is offline, read-only, or cannot
+    /// supply a fresh AGY observation so callers cleanly fall back to native `ProviderClient`.
+    public func resolveConvergedAgySnapshot(
+        configuredModel: String?,
+        forceRefreshIfStale: Bool = true,
+        now: Date = Date(),
+        maxAgeSeconds: TimeInterval = 120,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) async -> (provider: ProviderSnapshot?, state: KernelRuntimeState) {
+        var didPoll = false
+        if case .idle = currentState.phase {
+            _ = await poll(now: now)
+            didPoll = true
+        }
+
+        guard currentState.isFullBridge else {
+            return (nil, currentState)
+        }
+
+        let syncAge = currentState.lastSyncedAt.map { now.timeIntervalSince($0) } ?? .infinity
+        if syncAge >= 0, syncAge < 15,
+           let projected = Self.projectAgySnapshot(
+               from: currentState,
+               configuredModel: configuredModel,
+               now: now,
+               maxAgeSeconds: maxAgeSeconds,
+               environment: environment
+           ) {
+            return (projected, currentState)
+        }
+
+        if !didPoll {
+            _ = await poll(now: now)
+        }
+
+        guard currentState.isFullBridge else {
+            return (nil, currentState)
+        }
+
+        if let projected = Self.projectAgySnapshot(
+            from: currentState,
+            configuredModel: configuredModel,
+            now: now,
+            maxAgeSeconds: maxAgeSeconds,
+            environment: environment
+        ) {
+            return (projected, currentState)
+        }
+
+        if forceRefreshIfStale, currentState.canMutate {
+            if let _ = try? await triggerRefresh(force: true, now: now),
+               let projected = Self.projectAgySnapshot(
+                   from: currentState,
+                   configuredModel: configuredModel,
+                   now: now,
+                   maxAgeSeconds: max(maxAgeSeconds, 120),
+                   environment: environment
+               ) {
+                return (projected, currentState)
+            }
+        }
+
+        return (nil, currentState)
+    }
+
     private func resolveMutableEndpoint() async throws -> KernelEndpoint {
         let endpoint: KernelEndpoint
         if let existing = currentState.endpoint {

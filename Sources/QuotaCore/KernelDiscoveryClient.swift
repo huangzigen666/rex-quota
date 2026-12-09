@@ -207,13 +207,33 @@ public struct KernelQuotaWindow: Codable, Sendable, Equatable {
         case rawPeriod = "raw_period"
     }
 
-    public func toQuotaWindow() -> QuotaWindow {
-        QuotaWindow(
+    public func toQuotaWindow(normalizedAgyLabel: Bool = false) -> QuotaWindow {
+        let normalizedReset: Double? = {
+            guard let resetsAt, resetsAt.isFinite, resetsAt > 0 else { return nil }
+            return resetsAt
+        }()
+        let resolvedLabel: String
+        if normalizedAgyLabel, let groupName, !groupName.isEmpty {
+            let periodLabel: String
+            if windowMinutes == 300 {
+                periodLabel = "5 小时"
+            } else if windowMinutes == 10080 {
+                periodLabel = "本周"
+            } else if let rawPeriod, !rawPeriod.isEmpty {
+                periodLabel = rawPeriod
+            } else {
+                periodLabel = ""
+            }
+            resolvedLabel = periodLabel.isEmpty ? groupName : "\(groupName) · \(periodLabel)"
+        } else {
+            resolvedLabel = label
+        }
+        return QuotaWindow(
             id: id,
-            label: label,
+            label: resolvedLabel,
             remainingPercent: remainingPercent,
             windowMinutes: windowMinutes,
-            resetsAt: resetsAt,
+            resetsAt: normalizedReset,
             disabled: disabled,
             rawPeriod: rawPeriod,
             bucketID: bucketID,
@@ -314,6 +334,107 @@ public struct KernelProviderSnapshot: Codable, Sendable, Equatable {
                 )
             }
         }
+        return snapshot
+    }
+}
+
+extension KernelHUDSnapshot {
+    /// Project the AGY provider from an online `full_bridge` snapshot directly into `rex-quota`'s
+    /// native `ProviderSnapshot`, eliminating duplicate local `agy` CLI probing.
+    /// Returns `nil` for read-only sidecar snapshots, missing/non-LIVE AGY payloads, or stale observations.
+    public func convergedAgyProviderSnapshot(
+        configuredModel: String? = nil,
+        now: Date = Date(),
+        maxAgeSeconds: TimeInterval = 120,
+        rotationSummary: AgyRotationSummary? = nil
+    ) -> ProviderSnapshot? {
+        guard kernel.mode == .fullBridge else { return nil }
+        guard let agyProvider = providers.first(where: { $0.id == "agy" }) else { return nil }
+        guard agyProvider.status == "LIVE",
+              let observedAt = agyProvider.observedAt,
+              observedAt.isFinite,
+              observedAt > 0 else { return nil }
+
+        let nowEpoch = now.timeIntervalSince1970
+        guard observedAt <= nowEpoch + 5,
+              nowEpoch - observedAt <= maxAgeSeconds else { return nil }
+
+        let activeWindows = agyProvider.windows.map { $0.toQuotaWindow(normalizedAgyLabel: true) }
+        guard !activeWindows.isEmpty else { return nil }
+
+        let normalizedModel: String? = {
+            let candidate = configuredModel ?? agyProvider.agy?.configuredModel
+            let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.flatMap { $0.isEmpty ? nil : $0 }
+        }()
+        let kernelSource = "clhub 内核 v\(kernel.version)"
+
+        let rawAccounts = agyProvider.agy?.accounts ?? []
+        let activeID = agyProvider.agy?.activeAccount
+            ?? rawAccounts.first(where: \.isActive)?.id
+            ?? rawAccounts.first?.id
+            ?? "default"
+
+        let orderedRawAccounts: [KernelAgyAccount] = {
+            guard !rawAccounts.isEmpty else { return [] }
+            let primary = rawAccounts.filter { $0.id == activeID }
+            let others = rawAccounts.filter { $0.id != activeID }
+            return primary + others
+        }()
+
+        var coolingByAccount: [String: [String: Double]] = [:]
+        let mappedAccounts: [AgyAccountSnapshot] = orderedRawAccounts.map { acct in
+            let activeCooling = (acct.coolingModels ?? [:]).filter { $0.value > nowEpoch }
+            coolingByAccount[acct.id] = activeCooling
+            let modelCooldown: Double? = normalizedModel.flatMap { activeCooling[$0] }
+            return AgyAccountSnapshot(
+                id: acct.id,
+                status: acct.status,
+                source: kernelSource,
+                observedAt: observedAt,
+                note: acct.note,
+                windows: acct.windows.map { $0.toQuotaWindow(normalizedAgyLabel: true) },
+                agyModel: normalizedModel,
+                agyIssues: nil,
+                cooldownUntil: modelCooldown,
+                isActive: acct.id == activeID,
+                coolingModels: activeCooling.isEmpty ? nil : activeCooling,
+                labelNote: acct.note.isEmpty ? nil : acct.note,
+                disabled: acct.disabled
+            )
+        }
+
+        var snapshot = ProviderSnapshot(
+            id: "agy",
+            name: "Antigravity",
+            status: "LIVE",
+            source: kernelSource,
+            observedAt: observedAt,
+            windows: activeWindows,
+            primaryWindowID: nil,
+            balance: nil,
+            currency: nil
+        )
+        snapshot.refreshIssue = agyProvider.refreshIssue
+        snapshot.agyObservation = true
+        snapshot.agyActiveAccount = activeID
+        if mappedAccounts.count > 1 {
+            snapshot.agyAccounts = mappedAccounts
+            let order = mappedAccounts.map(\.id)
+            snapshot.agyFailoverNote = AgyAccountRouting.note(
+                active: activeID,
+                ordered: order,
+                cooling: coolingByAccount,
+                at: nowEpoch
+            )
+        } else {
+            let own = coolingByAccount[activeID] ?? [:]
+            if !own.isEmpty, let earliest = own.values.min() {
+                snapshot.agyFailoverNote = "\(own.keys.sorted().joined(separator: "、")) 冷却中，最早约 \(AgyAccountRouting.format(earliest - nowEpoch)) 后恢复"
+            }
+        }
+        snapshot.agyRotation = rotationSummary
+        snapshot.updateAntigravityModel(normalizedModel)
         return snapshot
     }
 }

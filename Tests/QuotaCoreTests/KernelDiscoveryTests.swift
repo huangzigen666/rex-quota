@@ -347,5 +347,144 @@ extension QuotaTests {
 
         let bIdleSidecar = try decodeSnap(mode: "readonly_sidecar", burnStatus: "idle", req24h: 0).railBadges()
         try expect(!bIdleSidecar.hasAlert && bIdleSidecar.primaryPill == nil, "idle sidecar with no data stays quiet")
+
+        // 9. AGY main card single-source convergence from full_bridge snapshot.
+        let nowConverge = Date(timeIntervalSince1970: 1765280100.0)
+        // Sidecar snapshot must NOT converge (returns nil so native probing remains independent).
+        try expect(
+            decoded.convergedAgyProviderSnapshot(configuredModel: "gemini-4-hydrogen-medium", now: nowConverge) == nil,
+            "readonly_sidecar snapshot must not hijack AGY main card"
+        )
+
+        let fullBridgeAgyJSON = """
+        {
+          "schema_version": 2,
+          "generated_at": 1765280100.0,
+          "kernel": {
+            "mode": "full_bridge",
+            "pid": 8888,
+            "version": "0.9.0",
+            "active_requests": 1,
+            "warm_pool_hit_rate": 0.5,
+            "capabilities": ["quota_probes", "burn_rate", "ledger_readonly", "control_mutations"]
+          },
+          "providers": [
+            {
+              "id": "agy",
+              "name": "Antigravity",
+              "status": "LIVE",
+              "source": "sidecar:agy-usage-probe",
+              "observed_at": 1765280060.0,
+              "primary_window_id": null,
+              "balance": null,
+              "currency": null,
+              "refresh_issue": null,
+              "windows": [
+                {
+                  "id": "gemini-5h",
+                  "bucket_id": "gemini-5h",
+                  "group_name": "Gemini Models",
+                  "label": "Gemini Models · 5h",
+                  "remaining_percent": 72.0,
+                  "window_minutes": 300,
+                  "resets_at": 1765290000.0,
+                  "disabled": false,
+                  "raw_period": "5h"
+                },
+                {
+                  "id": "3p-weekly",
+                  "bucket_id": "3p-weekly",
+                  "group_name": "Claude/GPT",
+                  "label": "Claude/GPT · weekly",
+                  "remaining_percent": 100.0,
+                  "window_minutes": 10080,
+                  "resets_at": 0.0,
+                  "disabled": false,
+                  "raw_period": "weekly"
+                }
+              ],
+              "agy": {
+                "active_account": "account2",
+                "configured_model": null,
+                "accounts": [
+                  {
+                    "id": "default",
+                    "status": "LIVE",
+                    "is_active": false,
+                    "disabled": false,
+                    "note": "主号",
+                    "cooling_models": {},
+                    "windows": [
+                      {
+                        "id": "gemini-5h",
+                        "bucket_id": "gemini-5h",
+                        "group_name": "Gemini Models",
+                        "label": "Gemini Models · 5h",
+                        "remaining_percent": 20.0,
+                        "window_minutes": 300,
+                        "resets_at": 1765290000.0,
+                        "disabled": false,
+                        "raw_period": "5h"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "account2",
+                    "status": "LIVE",
+                    "is_active": true,
+                    "disabled": false,
+                    "note": "备用号",
+                    "cooling_models": {"gemini-4-hydrogen-medium": 1765281900.0, "expired-model": 1765270000.0},
+                    "windows": [
+                      {
+                        "id": "gemini-5h",
+                        "bucket_id": "gemini-5h",
+                        "group_name": "Gemini Models",
+                        "label": "Gemini Models · 5h",
+                        "remaining_percent": 72.0,
+                        "window_minutes": 300,
+                        "resets_at": 1765290000.0,
+                        "disabled": false,
+                        "raw_period": "5h"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "burn_rate": {"active_rate_per_hour": 0.0, "rate_15m_per_hour": 0.0, "rate_60m_per_hour": 0.0, "status": "idle", "overall_cache_hit_percent": null, "total_requests_24h": 0, "top_projects_24h": []},
+          "budget": {"active": false, "daily_usd": null, "daily_spent_24h_usd": 0.0, "daily_warning": false, "daily_exceeded": false, "action": "downgrade", "warn_pct": 80},
+          "breakers": {"open_count": 0, "open_providers": []}
+        }
+        """
+        let fullBridgeSnap = try JSONDecoder().decode(KernelHUDSnapshot.self, from: Data(fullBridgeAgyJSON.utf8))
+        let converged = fullBridgeSnap.convergedAgyProviderSnapshot(
+            configuredModel: "gemini-4-hydrogen-medium",
+            now: nowConverge
+        )
+        try expect(converged != nil, "fresh full_bridge AGY snapshot must converge")
+        if let converged {
+            try expect(converged.source == "clhub 内核 v0.9.0", "converged source must identify clhub kernel")
+            try expect(converged.agyObservation == true && converged.agyActiveAccount == "account2", "active account and observation flag set")
+            try expect(converged.agyModel == "gemini-4-hydrogen-medium", "configured model attached")
+            try expect(converged.windows.first?.label == "Gemini Models · 5 小时", "window period label normalized to Chinese")
+            try expect(converged.windows.last?.label == "Claude/GPT · 本周" && converged.windows.last?.resetsAt == nil, "zero reset epoch normalized to nil")
+            try expect(converged.agyAccounts?.first?.id == "account2" && converged.agyAccounts?.first?.isActive == true, "active account sorted first")
+            try expect(converged.agyAccounts?.first?.cooldownUntil == 1765281900.0, "model cooldown populated from active cooling_models")
+            try expect(converged.agyAccounts?.first?.coolingModels?["expired-model"] == nil, "expired cooldown entries pruned")
+            try expect(converged.agyFailoverNote?.contains("冷却中") == true, "failover note synthesized for cooling model")
+
+            var ledger = RefreshLedger()
+            ledger.updateAntigravityModel("gemini-4-hydrogen-medium")
+            try expect(ledger.accept(converged, at: nowConverge), "RefreshLedger must accept fresh converged AGY snapshot")
+        }
+
+        // Stale full_bridge AGY observation (> 120s old) must return nil so coordinator refreshes or falls back.
+        let staleNow = Date(timeIntervalSince1970: 1765280300.0)
+        try expect(
+            fullBridgeSnap.convergedAgyProviderSnapshot(configuredModel: "gemini-4-hydrogen-medium", now: staleNow) == nil,
+            "stale full_bridge AGY observation (>120s) must not converge directly"
+        )
     }
 }
