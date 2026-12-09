@@ -21,6 +21,8 @@ final class QuotaStore: ObservableObject {
     @Published var burnRateReport: BurnRateReport?
     @Published var cliDiagnostics: [CLISourceDiagnostic] = []
     @Published var kernelState: KernelRuntimeState = .idle
+    @Published var kernelActionBusy = false
+    @Published var kernelActionMessage: String?
     private let demoSnapshot = QuotaSnapshot.demo(at: Date())
     var displaySnapshot: QuotaSnapshot { ProcessInfo.processInfo.arguments.contains("--offline-agy") ? snapshot : demo ? demoSnapshot : snapshot }
     @Published private var balanceSeries: DeepSeekBalanceSeries?
@@ -151,6 +153,15 @@ final class QuotaStore: ObservableObject {
         ledger.preferAgyAccount(id, at: Date())
         snapshot = QuotaSnapshot(providers: ledger.providers)
         begin(ids: ["agy"])
+        if kernelState.canMutate {
+            let coordinator = kernelCoordinator
+            Task { [weak self] in
+                _ = try? await coordinator.preferAgyAccount(id)
+                let latest = await coordinator.state()
+                guard let self else { return }
+                self.kernelState = latest
+            }
+        }
     }
     func start() {
         guard !running else { return }; running = true
@@ -182,6 +193,62 @@ final class QuotaStore: ObservableObject {
     }
     func refreshKernelNow() {
         scheduleKernelSyncIfDue(force: true)
+    }
+    func resetKernelBreaker(provider: String? = nil) {
+        guard kernelState.canMutate, !kernelActionBusy else { return }
+        kernelActionBusy = true
+        kernelActionMessage = nil
+        let coordinator = kernelCoordinator
+        Task { [weak self] in
+            defer { self?.kernelActionBusy = false }
+            do {
+                let res = try await coordinator.resetBreaker(provider: provider)
+                let latest = await coordinator.state()
+                guard let self else { return }
+                self.kernelState = latest
+                let cleared = res.clearedProviders ?? []
+                self.kernelActionMessage = cleared.isEmpty
+                    ? "当前无打开的熔断器"
+                    : "已复位熔断：\(cleared.joined(separator: ", "))"
+            } catch {
+                self?.kernelActionMessage = "熔断复位失败：\(Self.describeKernelError(error))"
+            }
+        }
+    }
+    func triggerKernelRefresh(force: Bool = true) {
+        guard kernelState.canMutate, !kernelActionBusy else { return }
+        kernelActionBusy = true
+        kernelActionMessage = nil
+        let coordinator = kernelCoordinator
+        Task { [weak self] in
+            defer { self?.kernelActionBusy = false }
+            do {
+                let res = try await coordinator.triggerRefresh(force: force)
+                let latest = await coordinator.state()
+                guard let self else { return }
+                self.kernelState = latest
+                let count = res.refreshedAccounts?.count ?? 0
+                self.kernelActionMessage = count > 0
+                    ? "内核快照已刷新（已探测 \(count) 个 AGY 账号）"
+                    : "内核快照已刷新"
+                self.begin(ids: ["agy"])
+            } catch {
+                self?.kernelActionMessage = "内核刷新失败：\(Self.describeKernelError(error))"
+            }
+        }
+    }
+    private static func describeKernelError(_ error: Error) -> String {
+        guard let kerr = error as? KernelDiscoveryError else { return error.localizedDescription }
+        switch kerr {
+        case .readOnlyMode: return "当前为只读模式"
+        case .missingBridgeToken: return "未找到本机 bridge_token"
+        case .httpStatus(let code, _): return "HTTP \(code)"
+        case .nonLoopbackURL: return "拒绝非回环地址"
+        case .sidecarNotFound: return "未打包 Sidecar"
+        case .sidecarLaunchFailed(let msg): return msg
+        case .incompatibleSchema(let got, let want): return "Schema v\(got) < v\(want)"
+        case .invalidHandshake(let msg): return msg
+        }
     }
     private func scheduleKernelSyncIfDue(force: Bool) {
         guard !demo, !sleeping,

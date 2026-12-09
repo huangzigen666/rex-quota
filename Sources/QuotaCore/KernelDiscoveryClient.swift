@@ -382,6 +382,30 @@ public struct KernelBreakersSummary: Codable, Sendable, Equatable {
     }
 }
 
+// MARK: - Control Mutation DTO
+
+public struct KernelControlResult: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let action: String
+    public let accountID: String?
+    public let previousAccountID: String?
+    public let provider: String?
+    public let clearedProviders: [String]?
+    public let refreshedAccounts: [String]?
+    public let snapshot: KernelHUDSnapshot?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case action
+        case accountID = "account_id"
+        case previousAccountID = "previous_account_id"
+        case provider
+        case clearedProviders = "cleared_providers"
+        case refreshedAccounts = "refreshed_accounts"
+        case snapshot
+    }
+}
+
 // MARK: - Errors & Protocols
 
 public enum KernelDiscoveryError: Error, Sendable, Equatable {
@@ -391,10 +415,13 @@ public enum KernelDiscoveryError: Error, Sendable, Equatable {
     case sidecarLaunchFailed(String)
     case incompatibleSchema(Int, Int)
     case invalidHandshake(String)
+    case readOnlyMode
+    case missingBridgeToken
 }
 
 public protocol KernelHTTPTransport: Sendable {
     func get(url: URL, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int)
+    func post(url: URL, body: Data, bearerToken: String?, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int)
 }
 
 /// Strict loopback-only HTTP transport (refuses any non-loopback host, bypasses system proxies).
@@ -421,6 +448,33 @@ public struct LoopbackURLSessionTransport: KernelHTTPTransport {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let sessionNonce, !sessionNonce.isEmpty {
+            request.setValue(sessionNonce, forHTTPHeaderField: "X-Clhub-Session")
+        }
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return (data, status)
+    }
+
+    public func post(url: URL, body: Data, bearerToken: String?, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int) {
+        guard Self.isLoopback(url) else {
+            throw KernelDiscoveryError.nonLoopbackURL(url.absoluteString)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let bearerToken, !bearerToken.isEmpty {
+            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
         if let sessionNonce, !sessionNonce.isEmpty {
             request.setValue(sessionNonce, forHTTPHeaderField: "X-Clhub-Session")
         }
@@ -600,13 +654,17 @@ private final class LockedFlag: @unchecked Sendable {
 /// Auto-discovers a running full `clhub` daemon on loopback; if absent or schema-incompatible,
 /// falls back to launching the app-bundled frozen read-only sidecar.
 public actor KernelDiscoveryClient {
+    public typealias BridgeTokenProvider = @Sendable () -> String?
+
     public let externalPorts: [Int]
     public let minSchemaVersion: Int
     public let probeTimeout: TimeInterval
     public let snapshotTimeout: TimeInterval
+    public let controlTimeout: TimeInterval
 
     private let transport: any KernelHTTPTransport
     private let launcher: any SidecarLauncher
+    private let bridgeTokenProvider: BridgeTokenProvider
     private var managedSidecar: (any ManagedSidecarHandle)?
 
     public init(
@@ -614,15 +672,33 @@ public actor KernelDiscoveryClient {
         minSchemaVersion: Int = 2,
         probeTimeout: TimeInterval = 1.2,
         snapshotTimeout: TimeInterval = 5.0,
+        controlTimeout: TimeInterval = 15.0,
         transport: any KernelHTTPTransport = LoopbackURLSessionTransport(),
-        launcher: any SidecarLauncher = BundledSidecarLauncher()
+        launcher: any SidecarLauncher = BundledSidecarLauncher(),
+        bridgeTokenProvider: @escaping BridgeTokenProvider = KernelDiscoveryClient.defaultBridgeToken
     ) {
         self.externalPorts = externalPorts
         self.minSchemaVersion = minSchemaVersion
         self.probeTimeout = probeTimeout
         self.snapshotTimeout = snapshotTimeout
+        self.controlTimeout = controlTimeout
         self.transport = transport
         self.launcher = launcher
+        self.bridgeTokenProvider = bridgeTokenProvider
+    }
+
+    public static func defaultBridgeToken() -> String? {
+        let env = ProcessInfo.processInfo.environment
+        let tokenURL: URL
+        if let custom = env["CLHUB_BRIDGE_TOKEN_FILE"], !custom.isEmpty {
+            tokenURL = URL(fileURLWithPath: custom)
+        } else {
+            tokenURL = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".claude-agy/bridge_token")
+        }
+        guard let raw = try? String(contentsOf: tokenURL, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     public static func defaultExternalPorts(environment: [String: String] = ProcessInfo.processInfo.environment) -> [Int] {
@@ -718,6 +794,60 @@ public actor KernelDiscoveryClient {
             throw KernelDiscoveryError.incompatibleSchema(snapshot.schemaVersion, minSchemaVersion)
         }
         return snapshot
+    }
+
+    /// Switch the preferred AGY account on a connected `full_bridge` daemon.
+    public func preferAgyAccount(_ accountID: String, on endpoint: KernelEndpoint) async throws -> KernelControlResult {
+        try await postControl(
+            path: "/v1/control/agy/prefer",
+            payload: ["account_id": accountID],
+            on: endpoint
+        )
+    }
+
+    /// Reset a single provider circuit breaker or all breakers (`provider == nil` or `"all"`).
+    public func resetBreaker(provider: String? = nil, on endpoint: KernelEndpoint) async throws -> KernelControlResult {
+        var payload: [String: String] = [:]
+        if let provider, !provider.isEmpty {
+            payload["provider"] = provider
+        }
+        return try await postControl(
+            path: "/v1/control/breaker/reset",
+            payload: payload,
+            on: endpoint
+        )
+    }
+
+    /// Trigger a manual refresh on a connected `full_bridge` daemon and return its fresh Schema v2 snapshot.
+    public func triggerRefresh(force: Bool = true, on endpoint: KernelEndpoint) async throws -> KernelControlResult {
+        try await postControl(
+            path: "/v1/control/refresh",
+            payload: ["force": force],
+            on: endpoint
+        )
+    }
+
+    private func postControl<T: Encodable>(path: String, payload: T, on endpoint: KernelEndpoint) async throws -> KernelControlResult {
+        guard endpoint.canMutate else {
+            throw KernelDiscoveryError.readOnlyMode
+        }
+        guard let token = bridgeTokenProvider(), !token.isEmpty else {
+            throw KernelDiscoveryError.missingBridgeToken
+        }
+        let body = try JSONEncoder().encode(payload)
+        let url = endpoint.url(for: path)
+        let (data, status) = try await transport.post(
+            url: url,
+            body: body,
+            bearerToken: token,
+            sessionNonce: endpoint.sessionNonce,
+            timeout: controlTimeout
+        )
+        guard status == 200 else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw KernelDiscoveryError.httpStatus(status, text)
+        }
+        return try JSONDecoder().decode(KernelControlResult.self, from: data)
     }
 
     public func shutdownManagedSidecar() {

@@ -95,6 +95,30 @@ struct AppSettings: View {
                     Text(store.kernelState.subtitle)
                         .font(.system(size: 10)).foregroundStyle(palette.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if store.kernelState.canMutate {
+                        HStack(spacing: 8) {
+                            Button(store.kernelActionBusy ? "执行中…" : "刷新内核快照") {
+                                store.triggerKernelRefresh(force: true)
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .disabled(store.kernelActionBusy)
+
+                            if let openCount = store.kernelState.lastSnapshot?.breakers.openCount, openCount > 0 {
+                                Button("复位熔断 (\(openCount))") {
+                                    store.resetKernelBreaker(provider: nil)
+                                }
+                                .font(.system(size: 10, weight: .medium))
+                                .disabled(store.kernelActionBusy)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        if let actionMessage = store.kernelActionMessage {
+                            Text(actionMessage)
+                                .font(.system(size: 10))
+                                .foregroundStyle(palette.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }.padding(14).background(palette.card, in: RoundedRectangle(cornerRadius: 16))
 
                 VStack(alignment: .leading, spacing: 8) {

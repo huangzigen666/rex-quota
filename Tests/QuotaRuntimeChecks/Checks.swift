@@ -104,10 +104,20 @@ struct RuntimeChecks {
         final class StubTransport: KernelHTTPTransport, @unchecked Sendable {
             let lock = NSLock()
             var map: [String: Data] = [:]
+            var postMap: [String: (Data, Int)] = [:]
+            var postCount = 0
             func get(url: URL, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int) {
                 let data = lock.withLock { map[url.absoluteString] }
                 guard let data else { throw URLError(.cannotConnectToHost) }
                 return (data, 200)
+            }
+            func post(url: URL, body: Data, bearerToken: String?, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int) {
+                let res = lock.withLock {
+                    postCount += 1
+                    return postMap[url.absoluteString]
+                }
+                guard let res else { throw URLError(.cannotConnectToHost) }
+                return res
             }
         }
         final class StubHandle: ManagedSidecarHandle, @unchecked Sendable {
@@ -148,12 +158,22 @@ struct RuntimeChecks {
             externalPorts: [18442],
             minSchemaVersion: 2,
             transport: transport,
-            launcher: launcher
+            launcher: launcher,
+            bridgeTokenProvider: { "clhub_tok_test_bridge_123456" }
         )
         let coordinator = KernelBridgeCoordinator(client: client)
 
         let s1 = await coordinator.poll()
         try expect(s1.isSidecar && !s1.canMutate && s1.badgeText == "只读冻结", "coordinator must fall back to readonly sidecar")
+
+        // Read-only sidecar must block control mutations locally without issuing any HTTP POST.
+        var blockedReadOnly = false
+        do {
+            _ = try await coordinator.resetBreaker(provider: "all")
+        } catch KernelDiscoveryError.readOnlyMode {
+            blockedReadOnly = true
+        }
+        try expect(blockedReadOnly && transport.lock.withLock { transport.postCount == 0 }, "readonly sidecar must reject control mutations with zero POSTs")
 
         var extHealth = URLComponents()
         extHealth.scheme = "http"; extHealth.host = "127.0.0.1"; extHealth.port = 18442; extHealth.path = "/health"
@@ -164,6 +184,15 @@ struct RuntimeChecks {
         try expect(s2.isFullBridge && s2.canMutate && s2.badgeText == "读写控制", "coordinator must hot-upgrade to full_bridge")
         let sidecarRunningAfterUpgrade = launcher.lock.withLock { launcher.handle?.isRunning ?? true }
         try expect(!sidecarRunningAfterUpgrade, "managed sidecar must stop on upgrade")
+
+        var resetURL = URLComponents()
+        resetURL.scheme = "http"; resetURL.host = "127.0.0.1"; resetURL.port = 18442; resetURL.path = "/v1/control/breaker/reset"
+        let resetResp = Data(#"{"ok":true,"action":"breaker_reset","provider":"all","cleared_providers":["deepseek"],"snapshot":{"schema_version":2,"generated_at":1765280200.0,"kernel":{"mode":"full_bridge","pid":888,"version":"0.9.0","active_requests":0,"warm_pool_hit_rate":0.0,"capabilities":["quota_probes","burn_rate","control_mutations"]},"providers":[],"burn_rate":{"active_rate_per_hour":0.0,"rate_15m_per_hour":0.0,"rate_60m_per_hour":0.0,"status":"idle","overall_cache_hit_percent":null,"total_requests_24h":0,"top_projects_24h":[]},"budget":{"active":false,"daily_usd":null,"daily_spent_24h_usd":0.0,"daily_warning":false,"daily_exceeded":false,"action":"downgrade","warn_pct":80},"breakers":{"open_count":0,"open_providers":[]}}}"#.utf8)
+        transport.lock.withLock { transport.postMap[resetURL.url!.absoluteString] = (resetResp, 200) }
+        let resetResult = try await coordinator.resetBreaker(provider: "all")
+        try expect(resetResult.ok && resetResult.clearedProviders == ["deepseek"], "coordinator resetBreaker decodes control response")
+        let s3 = await coordinator.state()
+        try expect(s3.lastSnapshot?.breakers.openCount == 0, "coordinator updates cached snapshot after control mutation")
 
         await coordinator.shutdown()
         let afterShutdown = await coordinator.state()

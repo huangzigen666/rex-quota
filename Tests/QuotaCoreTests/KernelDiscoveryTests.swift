@@ -4,7 +4,9 @@ import QuotaCore
 private final class MockKernelTransport: KernelHTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var responses: [String: Result<(Data, Int), Error>] = [:]
+    private var postResponses: [String: Result<(Data, Int), Error>] = [:]
     private(set) var requestedURLs: [String] = []
+    private(set) var postedRequests: [(url: String, token: String?, body: Data)] = []
 
     func setResponse(for url: URL, data: Data, status: Int = 200) {
         lock.lock()
@@ -12,10 +14,27 @@ private final class MockKernelTransport: KernelHTTPTransport, @unchecked Sendabl
         lock.unlock()
     }
 
+    func setPostResponse(for url: URL, data: Data, status: Int = 200) {
+        lock.lock()
+        postResponses[url.absoluteString] = .success((data, status))
+        lock.unlock()
+    }
+
     func get(url: URL, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int) {
         let entry = lock.withLock {
             requestedURLs.append(url.absoluteString)
             return responses[url.absoluteString]
+        }
+        guard let entry else {
+            throw URLError(.cannotConnectToHost)
+        }
+        return try entry.get()
+    }
+
+    func post(url: URL, body: Data, bearerToken: String?, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int) {
+        let entry = lock.withLock {
+            postedRequests.append((url.absoluteString, bearerToken, body))
+            return postResponses[url.absoluteString]
         }
         guard let entry else {
             throw URLError(.cannotConnectToHost)
@@ -237,5 +256,44 @@ extension QuotaTests {
         let ep3 = try await client.discoverOrStart()
         try expect(!ep3.isManagedSidecar && ep3.mode == .fullBridge && ep3.canMutate, "compatible external clhub must take over with control_mutations")
         try expect(launcher.lastHandle?.stopCount == 1 && launcher.lastHandle?.isRunning == false, "upgrading to external clhub must cleanly stop managed sidecar")
+
+        // 6. Control mutations must fail closed on read-only sidecar (zero POSTs) and when bridge_token is missing.
+        var readOnlyThrown = false
+        do {
+            _ = try await client.preferAgyAccount("account2", on: ep1)
+        } catch KernelDiscoveryError.readOnlyMode {
+            readOnlyThrown = true
+        }
+        try expect(readOnlyThrown && transport.postedRequests.isEmpty, "readonly endpoint must throw readOnlyMode without sending POST")
+
+        let noTokenClient = KernelDiscoveryClient(
+            externalPorts: [18442],
+            minSchemaVersion: 2,
+            transport: transport,
+            launcher: launcher,
+            bridgeTokenProvider: { nil }
+        )
+        var missingTokenThrown = false
+        do {
+            _ = try await noTokenClient.triggerRefresh(force: false, on: ep3)
+        } catch KernelDiscoveryError.missingBridgeToken {
+            missingTokenThrown = true
+        }
+        try expect(missingTokenThrown && transport.postedRequests.isEmpty, "missing bridge_token must throw missingBridgeToken without sending POST")
+
+        // 7. Authenticated control mutations on full_bridge attach Bearer token and decode KernelControlResult.
+        let authedClient = KernelDiscoveryClient(
+            externalPorts: [18442],
+            minSchemaVersion: 2,
+            transport: transport,
+            launcher: launcher,
+            bridgeTokenProvider: { "clhub_tok_unit_test_999999" }
+        )
+        let preferURL = makeTestURL(host: "127.0.0.1", port: 18442, path: "/v1/control/agy/prefer")
+        let preferResp = #"{"ok":true,"action":"agy_prefer","account_id":"account2","previous_account_id":"default"}"#
+        transport.setPostResponse(for: preferURL, data: Data(preferResp.utf8), status: 200)
+        let prefRes = try await authedClient.preferAgyAccount("account2", on: ep3)
+        try expect(prefRes.ok && prefRes.accountID == "account2" && prefRes.previousAccountID == "default", "preferAgyAccount decodes response")
+        try expect(transport.postedRequests.last?.token == "clhub_tok_unit_test_999999", "control POST must attach local bridge token")
     }
 }

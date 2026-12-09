@@ -126,6 +126,10 @@ public actor KernelBridgeCoordinator {
                 reason = "HTTP \(code)"
             case .nonLoopbackURL:
                 reason = "拒绝非回环地址"
+            case .readOnlyMode:
+                reason = "当前为只读模式，未开放控制写入"
+            case .missingBridgeToken:
+                reason = "缺少本机 bridge_token，无法执行控制操作"
             }
             let next = KernelRuntimeState(phase: .unavailable(reason), lastSnapshot: nil, lastSyncedAt: now)
             currentState = next
@@ -138,6 +142,50 @@ public actor KernelBridgeCoordinator {
             )
             currentState = next
             return next
+        }
+    }
+
+    public func preferAgyAccount(_ accountID: String, now: Date = Date()) async throws -> KernelControlResult {
+        let ep = try await resolveMutableEndpoint()
+        let result = try await client.preferAgyAccount(accountID, on: ep)
+        applyControlSnapshot(result.snapshot, endpoint: ep, now: now)
+        return result
+    }
+
+    public func resetBreaker(provider: String? = nil, now: Date = Date()) async throws -> KernelControlResult {
+        let ep = try await resolveMutableEndpoint()
+        let result = try await client.resetBreaker(provider: provider, on: ep)
+        applyControlSnapshot(result.snapshot, endpoint: ep, now: now)
+        return result
+    }
+
+    public func triggerRefresh(force: Bool = true, now: Date = Date()) async throws -> KernelControlResult {
+        let ep = try await resolveMutableEndpoint()
+        let result = try await client.triggerRefresh(force: force, on: ep)
+        applyControlSnapshot(result.snapshot, endpoint: ep, now: now)
+        return result
+    }
+
+    private func resolveMutableEndpoint() async throws -> KernelEndpoint {
+        let endpoint: KernelEndpoint
+        if let existing = currentState.endpoint {
+            endpoint = existing
+        } else {
+            endpoint = try await client.discoverOrStart()
+        }
+        guard endpoint.canMutate else {
+            throw KernelDiscoveryError.readOnlyMode
+        }
+        return endpoint
+    }
+
+    private func applyControlSnapshot(_ snapshot: KernelHUDSnapshot?, endpoint: KernelEndpoint, now: Date) {
+        if let snapshot {
+            currentState = KernelRuntimeState(
+                phase: .connected(endpoint),
+                lastSnapshot: snapshot,
+                lastSyncedAt: now
+            )
         }
     }
 
