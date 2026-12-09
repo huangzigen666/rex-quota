@@ -1,14 +1,14 @@
 {
   "schema_version": 2,
   "mode": "readonly_sidecar",
-  "sidecar_version": "0.8.0",
+  "sidecar_version": "0.9.0",
   "min_schema_version": 2,
   "required_capabilities": [
     "quota_probes",
     "burn_rate",
     "ledger_readonly"
   ],
-  "artifact": "clhub-sidecar-v0.8.0.tar.gz",
-  "sha256": "594d7921d7d88ecac077112e8aa496d82ffd5cfec677864ece46aa8c6114d79d",
+  "artifact": "clhub-sidecar-v0.9.0.tar.gz",
+  "sha256": "0e73489a8f9adbbc164bee6c5c39e015327eacc557a68d8c66c6c22fcc1260b1",
   "repo": "huangzigen666/claude-provider-hub"
 }
