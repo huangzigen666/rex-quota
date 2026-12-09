@@ -392,11 +392,20 @@ struct QuotaRing: View {
             )
         }
         return AngularGradient(
-            colors: [tint.opacity(palette.dark ? 0.90 : 0.92), tint, tint],
+            colors: [tint, tint],
             center: .center,
             startAngle: .degrees(0),
             endAngle: .degrees(360)
         )
+    }
+    private var activeGlowColor: Color {
+        if easterEgg?.isPrism == true {
+            return prismSpectrumColors(dark: palette.dark).first ?? tint
+        }
+        if case .aurum = easterEgg {
+            return champagneGoldColors(dark: palette.dark).first ?? tint
+        }
+        return tint
     }
     var body: some View {
         ZStack {
@@ -404,40 +413,42 @@ struct QuotaRing: View {
             dialBackdrop
 
             if let value {
-                // Recessed contrast groove isolates both empty track and active arc from colorful wallpapers.
-                Circle().stroke(palette.dark ? Color.black.opacity(0.36) : Color.white.opacity(0.55), lineWidth: 5.0)
-                Circle().stroke(palette.track, lineWidth: 3.5)
+                // Thin quiet track vs bold glowing active arc for unmistakable filled-vs-empty separation.
+                Circle().stroke(palette.track, lineWidth: 2.4)
                 if value > 0 {
                     if easterEgg?.isQuintet == true {
                         // 5 / 55 Quintet: 5 precision horological bezel segments.
                         quintetRing(fraction: value / 100)
+                            .shadow(color: activeGlowColor.opacity(palette.dark ? 0.48 : 0.18), radius: 2.8)
                             .opacity(stale ? 0.45 : 1)
                     } else {
                         Circle().trim(from: 0, to: value / 100)
-                            .stroke(ringGradient, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90)).opacity(stale ? 0.45 : 1)
+                            .stroke(ringGradient, style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .shadow(color: activeGlowColor.opacity(palette.dark ? 0.48 : 0.18), radius: 2.8)
+                            .opacity(stale ? 0.45 : 1)
                             .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88), value: value)
                     }
                     if easterEgg == .fullTide {
-                        // 100% Full Tide: subtle top sapphire specular arc.
-                        Circle().trim(from: 0.0, to: 0.14)
+                        // 100% Full Tide: razor-thin top sapphire glint without washing out the full ring.
+                        Circle().trim(from: 0.0, to: 0.12)
                             .stroke(
                                 LinearGradient(
-                                    colors: [.clear, Color.white.opacity(palette.dark ? 0.68 : 0.88), .clear],
+                                    colors: [.clear, Color.white.opacity(palette.dark ? 0.55 : 0.78), .clear],
                                     startPoint: .leading,
                                     endPoint: .trailing
                                 ),
-                                style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                                style: StrokeStyle(lineWidth: 1.2, lineCap: .round)
                             )
-                            .rotationEffect(.degrees(-115))
+                            .rotationEffect(.degrees(-112))
                     }
                 } else if easterEgg == .eclipse {
                     // 0% Eclipse: an unmistakable amber corona crescent at 12 o'clock.
                     Circle().trim(from: 0.92, to: 1.0)
-                        .stroke(palette.low.opacity(0.88), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .stroke(palette.low.opacity(0.92), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     Circle().trim(from: 0.0, to: 0.08)
-                        .stroke(palette.low.opacity(0.88), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .stroke(palette.low.opacity(0.92), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
                 if showFullTideGleam && !reduceMotion {
@@ -454,11 +465,9 @@ struct QuotaRing: View {
                 }
             } else if provider.balance != nil {
                 // A balance has no denominator; this is an icon frame, never a fabricated progress arc.
-                Circle().stroke(palette.dark ? Color.black.opacity(0.32) : Color.white.opacity(0.50), lineWidth: 2.8)
-                Circle().stroke(identity.opacity(palette.dark ? 0.62 : 0.42), style: StrokeStyle(lineWidth: 1.5))
+                Circle().stroke(identity.opacity(palette.dark ? 0.65 : 0.45), style: StrokeStyle(lineWidth: 1.6))
                 Circle().stroke(identity.opacity(palette.dark ? 0.22 : 0.15), style: StrokeStyle(lineWidth: 0.6)).padding(2.4)
             } else if provider.meterKind == .activity && provider.status == "LIVE" {
-                Circle().stroke(palette.dark ? Color.black.opacity(0.32) : Color.white.opacity(0.50), lineWidth: 3.2)
                 if easterEgg?.isPrism == true {
                     Circle().stroke(
                         AngularGradient(colors: prismSpectrumColors(dark: palette.dark), center: .center),
@@ -470,7 +479,7 @@ struct QuotaRing: View {
                     ).padding(2.8)
                 } else {
                     let ringTint = provider.breakerOpen == true ? palette.low : identity
-                    Circle().stroke(ringTint.opacity(palette.dark ? 0.68 : 0.48), style: StrokeStyle(lineWidth: 1.6))
+                    Circle().stroke(ringTint.opacity(palette.dark ? 0.70 : 0.48), style: StrokeStyle(lineWidth: 1.6))
                     Circle().stroke(ringTint.opacity(palette.dark ? 0.24 : 0.16), style: StrokeStyle(lineWidth: 0.6)).padding(2.5)
                 }
             } else {
@@ -505,14 +514,14 @@ struct QuotaRing: View {
 
     @ViewBuilder
     private var dialBackdrop: some View {
-        let baseWell = palette.dark ? Color.black.opacity(0.32) : Color.white.opacity(0.76)
+        let baseWell = palette.dark ? Color.black.opacity(0.24) : Color.white.opacity(0.76)
         let fillGradient = RadialGradient(
             colors: palette.dark
-                ? [identity.opacity(0.20), identity.opacity(0.05)]
-                : [Color.white.opacity(0.86), identity.opacity(0.08)],
+                ? [identity.opacity(0.12), Color.clear]
+                : [Color.white.opacity(0.86), identity.opacity(0.06)],
             center: .center,
             startRadius: 2,
-            endRadius: diameter * 0.42
+            endRadius: diameter * 0.40
         )
         let rimColor: Color = {
             if case .aurum = easterEgg {
@@ -521,7 +530,7 @@ struct QuotaRing: View {
             if easterEgg?.isHexa == true {
                 return identity.opacity(palette.dark ? 0.54 : 0.38)
             }
-            return palette.dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
+            return palette.dark ? Color.clear : Color.black.opacity(0.05)
         }()
         if easterEgg?.isHexa == true {
             ZStack {
@@ -535,7 +544,7 @@ struct QuotaRing: View {
                 Circle().fill(baseWell)
                 Circle().fill(fillGradient)
             }
-            .overlay(Circle().stroke(rimColor, lineWidth: (easterEgg?.isGoldNumeral == true) ? 0.9 : 0.6))
+            .overlay(Circle().stroke(rimColor, lineWidth: (easterEgg?.isGoldNumeral == true) ? 0.9 : 0.5))
             .padding(7)
         }
     }
@@ -551,7 +560,7 @@ struct QuotaRing: View {
                 let end = min(clamped, start + seg)
                 if end > start {
                     Circle().trim(from: start, to: end)
-                        .stroke(ringGradient, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                        .stroke(ringGradient, style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
             }

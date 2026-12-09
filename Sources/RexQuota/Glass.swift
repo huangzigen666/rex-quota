@@ -16,10 +16,10 @@ struct DesktopGlass: NSViewRepresentable {
         view.wantsLayer = true
         view.layer?.cornerRadius = radius
         view.layer?.masksToBounds = true
-        // Respect the system accessibility setting while retaining clear text and a subtle tint.
+        // Respect the system accessibility setting while anchoring dark glass against bright wallpapers.
         view.layer?.backgroundColor = (reduceTransparency
             ? (dark ? NSColor.windowBackgroundColor : NSColor.controlBackgroundColor)
-            : (dark ? NSColor.black.withAlphaComponent(0.10) : NSColor.white.withAlphaComponent(0.08))).cgColor
+            : (dark ? NSColor.black.withAlphaComponent(0.28) : NSColor.white.withAlphaComponent(0.14))).cgColor
     }
 }
 
