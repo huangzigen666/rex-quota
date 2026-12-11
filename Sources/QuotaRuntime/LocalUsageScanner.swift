@@ -159,25 +159,46 @@ public struct LocalUsageScanner: Sendable {
     // MARK: - 1. Claude Code
 
     private func scanClaude(store: LocalUsageStore, cutoffTs: Double) -> (String, String, String, Bool, Int) {
-        let root: URL = {
+        let roots: [URL] = {
             if let override = environment["CLAUDE_CONFIG_DIR"], !override.isEmpty {
-                return URL(fileURLWithPath: override, isDirectory: true).appendingPathComponent("projects", isDirectory: true)
+                return [URL(fileURLWithPath: override, isDirectory: true).appendingPathComponent("projects", isDirectory: true)]
             }
-            return homeDirectory.appendingPathComponent(".claude/projects", isDirectory: true)
+            var found: [URL] = [homeDirectory.appendingPathComponent(".claude/projects", isDirectory: true)]
+            if let entries = try? FileManager.default.contentsOfDirectory(
+                at: homeDirectory,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: []
+            ) {
+                for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                    let name = entry.lastPathComponent
+                    guard name.hasPrefix(".claude-"),
+                          let isDir = try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory,
+                          isDir == true else { continue }
+                    let projectsDir = entry.appendingPathComponent("projects", isDirectory: true)
+                    if FileManager.default.fileExists(atPath: projectsDir.path) {
+                        found.append(projectsDir)
+                    }
+                }
+            }
+            return found
         }()
-        let exists = FileManager.default.fileExists(atPath: root.path)
-        let files = recentFiles(under: root, cutoffTs: cutoffTs, matching: { $0.pathExtension == "jsonl" })
-        for file in files {
-            guard let fp = fingerprint(of: file) else { continue }
-            let key = "claude:\(file.path)"
-            guard shouldParse(sourceKey: key, fingerprint: fp, store: store) else { continue }
-            let rawFolder = file.deletingLastPathComponent().lastPathComponent
-            let project = rawFolder.split(separator: "-").last.map(String.init) ?? rawFolder
-            let events = LocalLogAdapters.parseClaudeJSONL(at: file, project: project)
-            _ = try? store.upsertEvents(events)
-            recordFileCursor(sourceKey: key, cli: "claude", fingerprint: fp, store: store)
+        let exists = roots.contains { FileManager.default.fileExists(atPath: $0.path) }
+        var totalFiles = 0
+        for root in roots {
+            let files = recentFiles(under: root, cutoffTs: cutoffTs, matching: { $0.pathExtension == "jsonl" })
+            totalFiles += files.count
+            for file in files {
+                guard let fp = fingerprint(of: file) else { continue }
+                let key = "claude:\(file.path)"
+                guard shouldParse(sourceKey: key, fingerprint: fp, store: store) else { continue }
+                let rawFolder = file.deletingLastPathComponent().lastPathComponent
+                let project = rawFolder.split(separator: "-").last.map(String.init) ?? rawFolder
+                let events = LocalLogAdapters.parseClaudeJSONL(at: file, project: project)
+                _ = try? store.upsertEvents(events)
+                recordFileCursor(sourceKey: key, cli: "claude", fingerprint: fp, store: store)
+            }
         }
-        return ("claude", "Claude Code", shortenPath(root), exists, files.count)
+        return ("claude", "Claude Code", shortenPath(roots[0]), exists, totalFiles)
     }
 
     // MARK: - 2. Codex CLI

@@ -409,7 +409,12 @@ final class QuotaStore: ObservableObject {
         }
     }
     private func begin(ids: [String], manualRefresh: Bool = false) {
-        guard operation == nil, !demo, !sleeping, !ids.isEmpty, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
+        guard !demo, !sleeping, !ids.isEmpty, !ProcessInfo.processInfo.arguments.contains("--offline-agy") else { return }
+        if operation != nil {
+            guard manualRefresh else { return }
+            operation?.cancel()
+            operation = nil
+        }
         do { try ensureDirectory() } catch { message = "本机缓存目录不可写，未开始读取"; return }
         busy = true; message = nil
         generation += 1; let token = generation

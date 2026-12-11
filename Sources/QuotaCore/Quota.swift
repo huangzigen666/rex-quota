@@ -740,7 +740,7 @@ public struct RefreshLedger: Sendable {
                 agyObservationModel = contextMatches ? agyModel : nil
             }
             providers[index] = incoming; failures[incoming.id] = 0
-            var delay: Double = incoming.id == "deepseek" ? 120 : 60
+            var delay: Double = 60
             let reset = incoming.id == "agy"
                 ? incoming.windows.filter { $0.disabled != true }.compactMap(\.resetsAt).filter { $0 > now.timeIntervalSince1970 }.min()
                 : incoming.primary?.resetsAt

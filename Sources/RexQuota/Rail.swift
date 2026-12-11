@@ -442,14 +442,6 @@ struct QuotaRing: View {
                             )
                             .rotationEffect(.degrees(-112))
                     }
-                } else if easterEgg == .eclipse {
-                    // 0% Eclipse: an unmistakable amber corona crescent at 12 o'clock.
-                    Circle().trim(from: 0.92, to: 1.0)
-                        .stroke(palette.low.opacity(0.92), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Circle().trim(from: 0.0, to: 0.08)
-                        .stroke(palette.low.opacity(0.92), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
                 }
                 if showFullTideGleam && !reduceMotion {
                     Circle().trim(from: 0, to: 0.18)
@@ -724,8 +716,12 @@ struct RailDetails: View {
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(palette.border, lineWidth: 1))
         .preferredColorScheme(palette.dark ? .dark : .light)
         .onReceive(
-            keyStore.map { $0.$kernelState.map { _ in () }.eraseToAnyPublisher() }
-                ?? Empty<Void, Never>().eraseToAnyPublisher()
+            keyStore.map {
+                Publishers.Merge(
+                    $0.$kernelState.map { _ in () },
+                    $0.$snapshot.map { _ in () }
+                ).eraseToAnyPublisher()
+            } ?? Empty<Void, Never>().eraseToAnyPublisher()
         ) { _ in
             guard let store = keyStore else { return }
             if let latest = store.displaySnapshot.providers.first(where: { $0.id == provider.id }) {
@@ -2221,7 +2217,7 @@ struct V3VisualShowcaseBoard: View {
                     Text("仅在精确个位数 (0–9)、精确双连号 (22–99)、42 与 100 时显现，日常 68% / 83% 保持 100% 纯净。")
                         .font(.system(size: 10.5)).foregroundStyle(Color.gray).fixedSize(horizontal: false, vertical: true)
                     VStack(alignment: .leading, spacing: 6) {
-                        legendRow("0%", "日蚀时刻 · 12 点琥珀月牙日冕")
+                        legendRow("0%", "归零空环 · 仅保留右下角低额度提示点")
                         legendRow("1 / 22 / 33 / 44", "奇点 / 双星 / 三分刻痕 / 四向罗盘")
                         legendRow("5 / 55%", "五瓣表圈 · 5 段精密分段外环")
                         legendRow("6 / 66%", "六棱蜂巢 · 内表盘变为圆角六边形（66 鎏金）")
