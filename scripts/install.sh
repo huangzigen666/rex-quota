@@ -4,8 +4,8 @@
 set -euo pipefail
 
 main() {
-  local version="0.7.1"
-  local sha256="f56b9738018de64482ac5552b3c204d4776eba6972705f59929a344ba3e5b38f"
+  local version="0.7.2"
+  local sha256="aced595c01b687cbfcf02a86540cef5cb23b453151057ec5e628739e06897b87"
   local url="https://www.huanghao.ink/downloads/AI-Quota-Monitor-v${version}-macos-universal.zip"
   local app_name="余量 AI Quota Monitor"
   local legacy_name="余量"
