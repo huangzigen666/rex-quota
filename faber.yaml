@@ -1,0 +1,11 @@
+version: 1
+project:
+  id: "rexquota"
+  name: "RexQuota"
+platforms:
+  macos: {minOS: "14.0", targetOS: "26.0"}
+targets:
+  macos:
+    platform: macos
+    sourcePaths: ["Sources/RexQuota", "Sources/QuotaCore", "Sources/QuotaRuntime"]
+    posture: desktop

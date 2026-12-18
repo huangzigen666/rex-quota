@@ -38,6 +38,10 @@ node --test Tests/installer.test.mjs
 # 3. 本地打包与通用发布包（arm64 + x86_64，要求稳定签名身份）
 zsh scripts/build-app.sh [--install] [--clean]
 zsh scripts/build-release.sh --candidate <candidate-dir-name>
+
+# 4. Faber 静态 HIG 棘轮审计（改 UI 后默认只审改动文件；全量体检加 --all）
+./scripts/faber-audit.sh
+./scripts/faber-audit.sh --all
 ```
 
 ## 关键边界
