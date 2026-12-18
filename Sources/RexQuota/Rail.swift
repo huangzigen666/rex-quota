@@ -940,10 +940,11 @@ struct RailDetails: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Button(action: openTopUp) {
                         HStack(spacing: 6) {
-                            Image(systemName: "creditcard").font(.system(size: 10, weight: .semibold))
-                            Text("去开放平台充值").font(.system(size: 11, weight: .semibold))
-                            Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .bold))
+                            Image(systemName: "creditcard").font(.system(size: 10))
+                            Text("去开放平台充值").font(.system(size: 11))
+                            Image(systemName: "arrow.up.right").font(.system(size: 8))
                         }
+                        .fontWeight(.semibold)
                         .foregroundStyle(palette.ink)
                         .padding(.horizontal, 11).padding(.vertical, 6)
                         .background(palette.accent.opacity(0.10), in: Capsule())
@@ -1437,21 +1438,24 @@ struct RailNode: View {
             .accessibilityLabel("\(provider.name)，\(remainingText(provider, now: now))，\(compactPeriod(provider, now: now))，\(railStatus(provider, now: now))\(accessibilitySuffix)")
             .contextMenu {
                 if let onSetVisibility {
-                    Button {
-                        onSetVisibility(.pinned)
-                    } label: {
-                        Label(visibilityMode == .pinned ? "已置顶" : "置顶此服务", systemImage: visibilityMode == .pinned ? "checkmark" : "pin")
+                    Section {
+                        Button {
+                            onSetVisibility(.pinned)
+                        } label: {
+                            Label(visibilityMode == .pinned ? "已置顶" : "置顶此服务", systemImage: visibilityMode == .pinned ? "checkmark" : "pin")
+                        }
+                        Button {
+                            onSetVisibility(.auto)
+                        } label: {
+                            Label(visibilityMode == .auto ? "当前：自动显隐" : "自动显隐", systemImage: visibilityMode == .auto ? "checkmark" : "sparkles")
+                        }
                     }
-                    Button {
-                        onSetVisibility(.auto)
-                    } label: {
-                        Label(visibilityMode == .auto ? "当前：自动显隐" : "自动显隐", systemImage: visibilityMode == .auto ? "checkmark" : "sparkles")
-                    }
-                    Divider()
-                    Button {
-                        onSetVisibility(.hidden)
-                    } label: {
-                        Label("隐藏此服务", systemImage: "eye.slash")
+                    Section {
+                        Button {
+                            onSetVisibility(.hidden)
+                        } label: {
+                            Label("隐藏此服务", systemImage: "eye.slash")
+                        }
                     }
                 }
             }

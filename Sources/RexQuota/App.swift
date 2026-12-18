@@ -789,19 +789,23 @@ struct QuotaPanel: View {
             return (p.name, epoch)
         }.min { $0.1 < $1.1 }
     }
+    @ViewBuilder
+    private var headerTitle: some View {
+        Text("余量").font(.system(size: 17, weight: .semibold))
+        Text("QUOTA").font(.system(size: 8, weight: .medium)).tracking(2).foregroundStyle(palette.secondary)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8).fill(palette.ink)
-                    Image(systemName: "chart.bar.xaxis").font(.system(size: 14, weight: .medium)).foregroundStyle(palette.background)
+                    Image(systemName: "chart.bar.xaxis").font(.system(size: 14)).foregroundStyle(palette.background)
                 }.frame(width: 28, height: 28)
-                Text("余量").font(.system(size: 17, weight: .semibold))
-                Text("QUOTA").font(.system(size: 8, weight: .medium)).tracking(2).foregroundStyle(palette.secondary)
+                headerTitle
                 Spacer()
                 Button(action: { pin?() }) { Image(systemName: "pin").font(.system(size: 12)).foregroundStyle(palette.secondary) }
                     .buttonStyle(.plain).help("固定在桌面")
-            }.padding(.bottom, 22)
+            }.fontWeight(.medium).padding(.bottom, 22)
             HStack(alignment: .firstTextBaseline) {
                 Text("留一点余量，\n继续做点好东西。")
                     .font(.system(size: 25, weight: .medium)).tracking(-0.8).lineSpacing(3)

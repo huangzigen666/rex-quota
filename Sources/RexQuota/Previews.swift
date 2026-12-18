@@ -105,14 +105,17 @@ private struct PreviewMenuBarIcon: View {
 private struct PreviewMenuBarStrip: View {
     let dark: Bool
     let highlighted: String
+    private func brandLabel(ink: Color) -> some View {
+        HStack(spacing: 6) {
+            Text("余量").font(.system(size: 11, weight: .semibold)).foregroundStyle(ink)
+            Text("QUOTA").font(.system(size: 7, weight: .medium)).tracking(1.4).foregroundStyle(ink.opacity(0.55))
+        }
+    }
     var body: some View {
         let ink = dark ? Color.white.opacity(0.92) : Color.black.opacity(0.82)
         let ids = ["claude", "codex", "agy", "grok", "deepseek"]
         HStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Text("余量").font(.system(size: 11, weight: .semibold)).foregroundStyle(ink)
-                Text("QUOTA").font(.system(size: 7, weight: .medium)).tracking(1.4).foregroundStyle(ink.opacity(0.55))
-            }
+            brandLabel(ink: ink)
             Spacer(minLength: 0)
             ForEach(ids, id: \.self) { id in
                 PreviewMenuBarIcon(id: id, color: ink)
@@ -123,10 +126,11 @@ private struct PreviewMenuBarStrip: View {
             }
             PreviewMenuBarIcon(id: "options", color: ink).padding(.horizontal, 4)
             Rectangle().fill(ink.opacity(0.25)).frame(width: 1, height: 10).padding(.horizontal, 8)
-            Image(systemName: "wifi").font(.system(size: 11, weight: .medium)).foregroundStyle(ink)
-            Image(systemName: "battery.100").font(.system(size: 13, weight: .regular)).foregroundStyle(ink).padding(.leading, 7)
-            Text("14:47").font(.system(size: 10, weight: .medium)).foregroundStyle(ink).padding(.leading, 7)
+            Image(systemName: "wifi").font(.system(size: 11)).foregroundStyle(ink)
+            Image(systemName: "battery.100").font(.system(size: 13)).foregroundStyle(ink).padding(.leading, 7)
+            Text("14:47").font(.system(size: 10)).foregroundStyle(ink).padding(.leading, 7)
         }
+        .fontWeight(.medium)
         .padding(.horizontal, 14)
         .frame(height: 30)
         .background(dark ? Color.black.opacity(0.55) : Color.white.opacity(0.70))
