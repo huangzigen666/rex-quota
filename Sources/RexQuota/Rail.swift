@@ -1195,7 +1195,7 @@ struct RailDetails: View {
                 if cny {
                     Text("按参考汇率 1 USD ≈ 7.2 CNY 折算写入 clhub")
                         .font(.system(size: 9))
-                        .foregroundStyle(palette.secondary.opacity(0.85))
+                        .foregroundStyle(palette.secondary)
                 }
                 if let feedback = budgetFeedback {
                     Text(feedback)
@@ -1206,7 +1206,7 @@ struct RailDetails: View {
             } else if !previewStatic {
                 Text("启动 clhub 内核后可直接在此设置 24h 预算上限")
                     .font(.system(size: 9.5))
-                    .foregroundStyle(palette.secondary.opacity(0.88))
+                    .foregroundStyle(palette.secondary)
             }
         }
         .padding(.horizontal, 11).padding(.vertical, 10)
@@ -1461,6 +1461,7 @@ struct RailNode: View {
             }
             .popover(isPresented: $showDetails, attachmentAnchor: .rect(.bounds), arrowEdge: .leading) {
                 RailDetails(provider: provider, keyStore: PanelController.shared.keyStore, now: now, palette: palette, opticalEasterEggs: opticalEasterEggs)
+                    .frame(width: 286, height: 540)
             }
             .onChange(of: showDetails) { _, open in PanelController.shared.holdOpen(open) }
     }
@@ -1571,17 +1572,20 @@ struct QuotaRail: View {
                             Image(systemName: "chart.bar.fill")
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(hasHeaderAlert ? palette.low : palette.secondary)
-                                .frame(width: 18, height: 18)
+                                .frame(width: 28, height: 28)
                             if hasHeaderAlert {
                                 Circle().fill(palette.low).frame(width: 4.5, height: 4.5)
                                     .overlay(Circle().stroke(palette.background, lineWidth: 1))
+                                    .offset(x: -4, y: 4)
                             }
                         }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(headerOverviewHelp)
+                    .accessibilityLabel(headerOverviewHelp)
                 }
-            }.frame(height: 20).help(easterEggShowcase ? "数字光学彩蛋预览 · 可随时在底部菜单退出" : demo ? "设计预览 · 以下均为演示数据" : "拖拽移动竖条；点击右侧图标查看本机 CLI 与内核总览")
+            }.frame(height: 28).help(easterEggShowcase ? "数字光学彩蛋预览 · 可随时在底部菜单退出" : demo ? "设计预览 · 以下均为演示数据" : "拖拽移动竖条；点击右侧图标查看本机 CLI 与内核总览")
             VStack(spacing: 3) {
                 ForEach(visibleProviders) { provider in
                     RailNode(
@@ -1627,25 +1631,31 @@ struct QuotaRail: View {
                 .accessibilityLabel("内核状态：\(pill.label)，\(kb.tooltipSummary)")
             }
             Rectangle().fill(palette.border).frame(width: 30, height: 1)
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
                 Button(action: { refresh?() }) {
-                    if busy { ProgressView().controlSize(.mini).frame(width: 24, height: 24) }
-                    else { Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium)).frame(width: 24, height: 24) }
+                    Group {
+                        if busy { ProgressView().controlSize(.mini).frame(width: 28, height: 28) }
+                        else { Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium)).frame(width: 28, height: 28) }
+                    }
+                    .contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(busy).help(message ?? "刷新额度")
+                    .accessibilityLabel(busy ? "正在刷新额度" : (message ?? "刷新额度"))
                 Button { showOptions.toggle() } label: {
                     ZStack(alignment: .topTrailing) {
-                        Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).frame(width: 24, height: 24)
+                        Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28)
                         if hasPendingUpdate {
                             Circle().fill(palette.accent).frame(width: 5.5, height: 5.5)
                                 .overlay(Circle().stroke(palette.background, lineWidth: 1.5))
-                                .offset(x: -1, y: 2)
+                                .offset(x: -3, y: 4)
                         }
                     }
+                    .contentShape(Rectangle())
                 }.buttonStyle(.plain).help(updates.pending.map { "外观与显示 · 发现新版本 v\($0.manifest.version) 可升级" } ?? "外观与显示")
-            }.foregroundStyle(palette.secondary).frame(height: 24)
+                    .accessibilityLabel(updates.pending.map { "外观与显示，发现新版本 v\($0.manifest.version) 可升级" } ?? "外观与显示")
+            }.foregroundStyle(palette.secondary).frame(height: 28)
             Text(easterEggShowcase ? "彩蛋" : demo ? "演示" : busy ? "同步中" : "自动")
                 .font(.system(size: 7.5, weight: .medium))
-                .foregroundStyle(palette.secondary.opacity(0.85))
+                .foregroundStyle(palette.secondary)
                 .frame(height: 9)
                 .help(easterEggShowcase ? "数字光学彩蛋试镜模式" : demo ? "演示模式不读取账户" : hasRefreshIssue ? "后台自动更新：额度约每 60 秒，余额约每 120 秒；某来源读取失败时保留上次有效值，并会在一个同步周期内自动重试" : "后台自动更新：额度约每 60 秒，余额约每 120 秒")
         }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 88).foregroundStyle(palette.ink)
@@ -1738,6 +1748,7 @@ struct QuotaRail: View {
                     resetKernelBreaker: resetKernelBreaker ?? { dockController.keyStore?.resetKernelBreaker() },
                     palette: palette
                 )
+                .frame(width: 264)
             }
             .popover(isPresented: $showOptions, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
                 RailOptions(palette: palette, demo: demo, easterEggShowcase: easterEggShowcase,
@@ -1746,6 +1757,7 @@ struct QuotaRail: View {
                     toggleTheme: { showOptions = false; toggleTheme?() },
                     pin: { showOptions = false; pin?() },
                     connections: { showOptions = false; connections?() })
+                .frame(width: 216)
             }
             .onChange(of: showGlobalUsage) { _, open in PanelController.shared.holdOpen(open || showOptions) }
             .onChange(of: showOptions) { _, open in PanelController.shared.holdOpen(open || showGlobalUsage) }
@@ -1793,6 +1805,7 @@ struct GlobalUsagePopover: View {
                         .font(.system(size: 10)).monospacedDigit()
                         .foregroundStyle(palette.secondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .background(palette.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
