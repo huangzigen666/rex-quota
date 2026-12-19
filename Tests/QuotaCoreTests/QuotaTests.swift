@@ -209,6 +209,8 @@ struct QuotaTests {
     }
     func testProviderLinks() throws {
         try expect(ProviderLinks.topUpURL(for: "deepseek")?.absoluteString == "https://platform.deepseek.com/top_up", "DeepSeek top-up uses the URL linked by the official FAQ")
+        try expect(ProviderLinks.topUpURL(for: "wenyuan_pool")?.host == "pool.huanghao.ink", "WenYuan Pool top-up points to pool.huanghao.ink")
+        try expect(ProviderLinks.wenyuanPoolFailover(from: "claude").query?.contains("trigger=low_quota_claude") == true, "Failover URL includes provider trigger")
         for id in ["claude", "codex", "agy", "grok", "unknown", ""] {
             try expect(ProviderLinks.topUpURL(for: id) == nil, "no guessed top-up URL for \(id)")
         }

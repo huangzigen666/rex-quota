@@ -606,6 +606,7 @@ func providerColor(_ id: String, dark: Bool = true) -> Color {
         case "minimax": return Color(red: 0.72, green: 0.18, blue: 0.32)
         case "mimo": return Color(red: 0.76, green: 0.33, blue: 0.08)
         case "ollama": return Color(red: 0.28, green: 0.31, blue: 0.35)
+        case "wenyuan_pool": return Color(red: 0.08, green: 0.52, blue: 0.56)
         default:
             let fallback: [Color] = [
                 Color(red: 0.22, green: 0.42, blue: 0.68),
@@ -630,6 +631,7 @@ func providerColor(_ id: String, dark: Bool = true) -> Color {
     case "minimax": return Color(red: 0.98, green: 0.44, blue: 0.56)
     case "mimo": return Color(red: 0.99, green: 0.58, blue: 0.30)
     case "ollama": return Color(red: 0.80, green: 0.83, blue: 0.88)
+    case "wenyuan_pool": return Color(red: 0.24, green: 0.80, blue: 0.78)
     default:
         let fallback: [Color] = [
             Color(red: 0.48, green: 0.72, blue: 0.98),
@@ -875,6 +877,18 @@ struct LivePanel: View {
                 toggleTheme: { store.theme = (store.theme + 1) % 3 },
                 refresh: { store.refresh() }, pin: { PanelController.shared.show(store: store) },
                 connections: { PanelController.shared.showSettings(store: store) })
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    if desktop {
+                        GeometryReader { proxy in
+                            Color.clear
+                                .onAppear { controller.updateRailSize(proxy.size) }
+                                .onChange(of: proxy.size) { _, newSize in
+                                    controller.updateRailSize(newSize)
+                                }
+                        }
+                    }
+                }
                 .onHover { if desktop { controller.hover($0) } }
             }
         }

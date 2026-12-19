@@ -21,6 +21,8 @@ enum OfficialAssets {
     static let mimo = load("mimo-logo")
     static let ollamaDark = load("ollama-logo-dark")
     static let ollamaLight = load("ollama-logo-light")
+    static let wenyuanPoolDark = load("wenyuan-pool-logo")
+    static let wenyuanPoolLight = load("wenyuan-pool-logo-light")
     private static func load(_ name: String) -> NSImage? {
         let url = Bundle.main.url(forResource: name, withExtension: "png")
             ?? Bundle.module.url(forResource: name, withExtension: "png")
@@ -326,6 +328,10 @@ struct AgentGlyph: View {
                 if let image = dark ? OfficialAssets.ollamaDark : OfficialAssets.ollamaLight {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(0.8)
                 } else { monogramGlyph("O") }
+            case "wenyuan_pool":
+                if let image = dark ? OfficialAssets.wenyuanPoolDark : OfficialAssets.wenyuanPoolLight {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(0.8)
+                } else { monogramGlyph("渠") }
             default:
                 monogramGlyph(providerMonogram(id))
             }
@@ -941,7 +947,7 @@ struct RailDetails: View {
                     Button(action: openTopUp) {
                         HStack(spacing: 6) {
                             Image(systemName: "creditcard").font(.system(size: 10))
-                            Text("去开放平台充值").font(.system(size: 11))
+                            Text(provider.id == "wenyuan_pool" ? "补充算力额度" : "去开放平台充值").font(.system(size: 11))
                             Image(systemName: "arrow.up.right").font(.system(size: 8))
                         }
                         .fontWeight(.semibold)
@@ -950,7 +956,7 @@ struct RailDetails: View {
                         .background(palette.accent.opacity(0.10), in: Capsule())
                         .overlay(Capsule().stroke(palette.accent.opacity(0.32), lineWidth: 1))
                     }.buttonStyle(.plain)
-                        .help("在浏览器打开 DeepSeek 开放平台「充值」页；登录后可用支付宝/微信扫码支付")
+                        .help(provider.id == "wenyuan_pool" ? "在浏览器打开问渠算力池补充额度页" : "在浏览器打开 DeepSeek 开放平台「充值」页；登录后可用支付宝/微信扫码支付")
                     if let topUpIssue {
                         Text(topUpIssue).font(.system(size: 10)).foregroundStyle(palette.low)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -963,6 +969,22 @@ struct RailDetails: View {
                     Text(lowSummary).font(.system(size: 11, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                 }.foregroundStyle(palette.low)
+            }
+            if ["claude", "codex", "agy"].contains(provider.id),
+               (lowSummary != nil || (effectiveProvider.headlineRemaining(at: now) ?? 100) <= 15) {
+                Button {
+                    let url = ProviderLinks.wenyuanPoolFailover(from: provider.id)
+                    _ = NSWorkspace.shared.open(url)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bolt.shield").font(.system(size: 9.5))
+                        Text("订阅即将见底？用问渠算力池续接").font(.system(size: 10.5, weight: .medium))
+                        Image(systemName: "arrow.up.right").font(.system(size: 8))
+                    }
+                    .foregroundStyle(palette.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("打开问渠算力池，一键激活备用通道无缝续接")
             }
             if provider.id == "agy", provider.agyObservation == true, provider.windows.isEmpty, provider.agyIssues?.isEmpty != false {
                 Text("本次没有额度明细")
@@ -1552,9 +1574,9 @@ struct QuotaRail: View {
     }
     var body: some View {
         VStack(spacing: 9) {
-            HStack(spacing: 4) {
-                HStack(spacing: 4) {
-                    Text("余量").font(.system(size: 11, weight: .medium)).tracking(1)
+            HStack(spacing: 2) {
+                HStack(spacing: 3) {
+                    Text("余量").font(.system(size: 11, weight: .medium)).tracking(1).lineLimit(1)
                     if railPrismActive {
                         PrismDiamondShape()
                             .fill(LinearGradient(colors: prismSpectrumColors(dark: dark), startPoint: .topLeading, endPoint: .bottomTrailing))

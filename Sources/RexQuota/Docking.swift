@@ -183,6 +183,44 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
         expectedFrame = frame
         window?.setFrame(frame, display: true)
         window?.hasShadow = !collapsed
+        window?.invalidateShadow()
+    }
+
+    func updateRailSize(_ proposed: CGSize) {
+        guard !collapsed else { return }
+        let width = max(88, ceil(proposed.width))
+        let rawHeight = ceil(proposed.height)
+        guard rawHeight >= 120 else { return }
+        let activeScreen = screen ?? window?.screen ?? NSScreen.main
+        let clampedHeight: CGFloat
+        if let visible = activeScreen?.visibleFrame {
+            clampedHeight = min(rawHeight, max(200, visible.height - 16))
+        } else {
+            clampedHeight = rawHeight
+        }
+        let next = NSSize(width: width, height: clampedHeight)
+        guard abs(next.width - railSize.width) >= 1 || abs(next.height - railSize.height) >= 1 else { return }
+        railSize = next
+        guard dragOrigin == nil, window != nil, dock != .top else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.dragOrigin == nil, !self.collapsed, self.dock != .top, let window = self.window else { return }
+            switch self.dock {
+            case .left, .right:
+                self.positionSide()
+            case .floating:
+                let currentScreen = self.screen ?? window.screen ?? NSScreen.main
+                if let visible = currentScreen?.visibleFrame {
+                    let x = min(max(window.frame.minX, visible.minX + 8), max(visible.minX + 8, visible.maxX - self.railSize.width - 8))
+                    let y = min(max(window.frame.midY - self.railSize.height / 2, visible.minY + 8), max(visible.minY + 8, visible.maxY - self.railSize.height - 8))
+                    self.setFrame(NSRect(x: x, y: y, width: self.railSize.width, height: self.railSize.height))
+                } else {
+                    let y = window.frame.midY - self.railSize.height / 2
+                    self.setFrame(NSRect(x: window.frame.minX, y: y, width: self.railSize.width, height: self.railSize.height))
+                }
+            case .top:
+                break
+            }
+        }
     }
 
     private func positionSide() {
