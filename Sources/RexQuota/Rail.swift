@@ -331,7 +331,7 @@ struct AgentGlyph: View {
             case "wenyuan_pool":
                 if let image = dark ? OfficialAssets.wenyuanPoolDark : OfficialAssets.wenyuanPoolLight {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(0.8)
-                } else { monogramGlyph("渠") }
+                } else { monogramGlyph("W") }
             default:
                 monogramGlyph(providerMonogram(id))
             }
