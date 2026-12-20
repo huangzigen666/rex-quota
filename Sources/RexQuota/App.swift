@@ -201,7 +201,7 @@ final class QuotaStore: ObservableObject {
                     _ = try await coordinator.preferAgyAccount(id, now: Date())
                     let latest = await coordinator.state()
                     guard let self else { return }
-                    self.kernelState = latest
+                    self.applyKernelState(latest)
                     if !self.applyConvergedAgyFromKernelState(latest, at: Date()) {
                         self.begin(ids: ["agy"])
                     }
@@ -260,7 +260,7 @@ final class QuotaStore: ObservableObject {
                 let res = try await coordinator.resetBreaker(provider: provider)
                 let latest = await coordinator.state()
                 guard let self else { return }
-                self.kernelState = latest
+                self.applyKernelState(latest)
                 let cleared = res.clearedProviders ?? []
                 self.kernelActionMessage = cleared.isEmpty
                     ? "当前无打开的熔断器"
@@ -281,7 +281,7 @@ final class QuotaStore: ObservableObject {
                 let res = try await coordinator.triggerRefresh(force: force)
                 let latest = await coordinator.state()
                 guard let self else { return }
-                self.kernelState = latest
+                self.applyKernelState(latest)
                 let count = res.refreshedAccounts?.count ?? 0
                 self.kernelActionMessage = count > 0
                     ? "内核快照已刷新（已探测 \(count) 个 AGY 账号）"
@@ -314,7 +314,7 @@ final class QuotaStore: ObservableObject {
                 let res = try await coordinator.setProviderBudget(provider: providerID, limitUSD: limitUSD, action: action)
                 let latest = await coordinator.state()
                 guard let self else { return }
-                self.kernelState = latest
+                self.applyKernelState(latest)
                 if let limit = res.limitUSD {
                     self.kernelActionMessage = String(format: "已设置 %@ 24h 预算上限 $%.2f", providerID, limit)
                 } else {
@@ -355,6 +355,12 @@ final class QuotaStore: ObservableObject {
         case .invalidHandshake(let msg): return msg
         }
     }
+    private func applyKernelState(_ next: KernelRuntimeState) {
+        if let existing = kernelState.lastSnapshot, let incoming = next.lastSnapshot, incoming.generatedAt < existing.generatedAt {
+            return
+        }
+        kernelState = next
+    }
     private func scheduleKernelSyncIfDue(force: Bool) {
         guard !demo, !sleeping,
               !ProcessInfo.processInfo.arguments.contains("--offline-agy"),
@@ -367,7 +373,7 @@ final class QuotaStore: ObservableObject {
         kernelSyncTask = Task { [weak self] in
             let state = await coordinator.poll(now: now)
             guard !Task.isCancelled, let self else { return }
-            self.kernelState = state
+            self.applyKernelState(state)
             if state.isFullBridge {
                 _ = self.applyConvergedAgyFromKernelState(state, at: Date())
             }
@@ -447,7 +453,7 @@ final class QuotaStore: ObservableObject {
                 }
                 for await (result, credential, updatedKernelState) in group {
                     if let updatedKernelState, !Task.isCancelled, let self, self.generation == token {
-                        self.kernelState = updatedKernelState
+                        self.applyKernelState(updatedKernelState)
                     }
                     guard !Task.isCancelled, let self, self.generation == token else { group.cancelAll(); continue }
                     // A save may land while this read is in flight; its balance belongs to

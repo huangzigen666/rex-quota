@@ -106,7 +106,7 @@ public actor KernelBridgeCoordinator {
             let snapshot = try? await client.fetchSnapshot(from: endpoint)
             let next = KernelRuntimeState(
                 phase: .connected(endpoint),
-                lastSnapshot: snapshot,
+                lastSnapshot: mergeSnapshot(snapshot, over: currentState.lastSnapshot),
                 lastSyncedAt: now
             )
             currentState = next
@@ -131,13 +131,13 @@ public actor KernelBridgeCoordinator {
             case .missingBridgeToken:
                 reason = "缺少本机 bridge_token，无法执行控制操作"
             }
-            let next = KernelRuntimeState(phase: .unavailable(reason), lastSnapshot: nil, lastSyncedAt: now)
+            let next = KernelRuntimeState(phase: .unavailable(reason), lastSnapshot: currentState.lastSnapshot, lastSyncedAt: now)
             currentState = next
             return next
         } catch {
             let next = KernelRuntimeState(
                 phase: .unavailable(error.localizedDescription),
-                lastSnapshot: nil,
+                lastSnapshot: currentState.lastSnapshot,
                 lastSyncedAt: now
             )
             currentState = next
@@ -299,11 +299,18 @@ public actor KernelBridgeCoordinator {
         return endpoint
     }
 
+    private func mergeSnapshot(_ incoming: KernelHUDSnapshot?, over existing: KernelHUDSnapshot?) -> KernelHUDSnapshot? {
+        guard let incoming else { return existing }
+        guard let existing else { return incoming }
+        return incoming.generatedAt >= existing.generatedAt ? incoming : existing
+    }
+
     private func applyControlSnapshot(_ snapshot: KernelHUDSnapshot?, endpoint: KernelEndpoint, now: Date) {
         if let snapshot {
+            guard let merged = mergeSnapshot(snapshot, over: currentState.lastSnapshot) else { return }
             currentState = KernelRuntimeState(
                 phase: .connected(endpoint),
-                lastSnapshot: snapshot,
+                lastSnapshot: merged,
                 lastSyncedAt: now
             )
         }

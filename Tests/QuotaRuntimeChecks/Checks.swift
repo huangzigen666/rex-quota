@@ -106,7 +106,10 @@ struct RuntimeChecks {
             var map: [String: Data] = [:]
             var postMap: [String: (Data, Int)] = [:]
             var postCount = 0
+            var getHandler: ((URL) async throws -> (Data, Int))?
             func get(url: URL, sessionNonce: String?, timeout: TimeInterval) async throws -> (Data, Int) {
+                let handler = lock.withLock { getHandler }
+                if let handler { return try await handler(url) }
                 let data = lock.withLock { map[url.absoluteString] }
                 guard let data else { throw URLError(.cannotConnectToHost) }
                 return (data, 200)
@@ -224,6 +227,53 @@ struct RuntimeChecks {
         let postsAfterStale = transport.lock.withLock { transport.postCount }
         try expect(postsAfterStale == postsAfterFresh + 1, "stale AGY must invoke POST /v1/control/refresh once")
         try expect(resolvedStale.provider?.windows.first?.remainingPercent == 61.0, "stale AGY refresh returns newly probed values")
+
+        // Bug 1B & 3C regression checks: overlapping poll() order and transient error preservation.
+        let oldSnapData = Data(#"{"schema_version":2,"generated_at":1765280700.0,"kernel":{"mode":"full_bridge","pid":888,"version":"0.9.0","active_requests":0,"warm_pool_hit_rate":0.0,"capabilities":["quota_probes","burn_rate","control_mutations"]},"providers":[],"burn_rate":{"active_rate_per_hour":0.0,"rate_15m_per_hour":0.0,"rate_60m_per_hour":0.0,"status":"idle","overall_cache_hit_percent":null,"total_requests_24h":0,"top_projects_24h":[]},"budget":{"active":false,"daily_usd":null,"daily_spent_24h_usd":0.0,"daily_warning":false,"daily_exceeded":false,"action":"downgrade","warn_pct":80},"breakers":{"open_count":1,"open_providers":["claude"]}}"#.utf8)
+        let newSnapData = Data(#"{"schema_version":2,"generated_at":1765280800.0,"kernel":{"mode":"full_bridge","pid":888,"version":"0.9.0","active_requests":0,"warm_pool_hit_rate":0.0,"capabilities":["quota_probes","burn_rate","control_mutations"]},"providers":[],"burn_rate":{"active_rate_per_hour":0.0,"rate_15m_per_hour":0.0,"rate_60m_per_hour":0.0,"status":"idle","overall_cache_hit_percent":null,"total_requests_24h":0,"top_projects_24h":[]},"budget":{"active":false,"daily_usd":null,"daily_spent_24h_usd":0.0,"daily_warning":false,"daily_exceeded":false,"action":"downgrade","warn_pct":80},"breakers":{"open_count":0,"open_providers":[]}}"#.utf8)
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var snapCalls = 0
+            func next() -> Int { lock.withLock { snapCalls += 1; return snapCalls } }
+        }
+        let counter = Counter()
+        let snapURLString = extSnapURL.url!.absoluteString
+        transport.lock.withLock {
+            transport.getHandler = { url in
+                if url.absoluteString == snapURLString {
+                    let n = counter.next()
+                    if n == 1 {
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        return (oldSnapData, 200)
+                    }
+                    return (newSnapData, 200)
+                }
+                let data = transport.lock.withLock { transport.map[url.absoluteString] }
+                guard let data else { throw URLError(.cannotConnectToHost) }
+                return (data, 200)
+            }
+        }
+        async let slowOlderPoll = coordinator.poll(now: Date(timeIntervalSince1970: 1765280705.0))
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        _ = await coordinator.poll(now: Date(timeIntervalSince1970: 1765280805.0))
+        _ = await slowOlderPoll
+        let afterOverlap = await coordinator.state()
+        try expect(afterOverlap.lastSnapshot?.generatedAt == 1765280800.0, "Bug 1B: older poll response must not overwrite newer snapshot")
+
+        // Bug 3C: transient poll error right after valid connected snapshot must preserve lastSnapshot.
+        transport.lock.withLock {
+            transport.getHandler = { url in
+                if url.absoluteString == snapURLString {
+                    throw URLError(.timedOut)
+                }
+                let data = transport.lock.withLock { transport.map[url.absoluteString] }
+                guard let data else { throw URLError(.cannotConnectToHost) }
+                return (data, 200)
+            }
+        }
+        let afterError = await coordinator.poll(now: Date(timeIntervalSince1970: 1765280815.0))
+        try expect(afterError.lastSnapshot?.generatedAt == 1765280800.0, "Bug 3C: transient poll error must preserve lastSnapshot instead of clearing to nil")
+        transport.lock.withLock { transport.getHandler = nil }
 
         await coordinator.shutdown()
         let afterShutdown = await coordinator.state()

@@ -7,7 +7,7 @@ public enum QuotaFormatting {
     /// past) whenever the window's weekday equals the current weekday, which is
     /// exactly the case for weekly buckets read close to their reset moment.
     public static func resetDescription(_ epoch: Double?, now: Date, calendar: Calendar = .current) -> String {
-        guard let epoch else { return "重置时间未提供" }
+        guard let epoch, epoch.isFinite, epoch > 0 else { return "重置时间未提供" }
         let delta = epoch - now.timeIntervalSince1970
         guard delta > 0 else { return "已到重置时间 · 等待确认" }
         if delta < 60 { return "不足 1 分钟后重置" }

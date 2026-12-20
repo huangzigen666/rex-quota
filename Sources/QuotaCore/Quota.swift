@@ -725,7 +725,7 @@ public struct RefreshLedger: Sendable {
         if valid {
             let previous = providers[index]
             if let oldTime = previous.observedAt, let newTime = incoming.observedAt,
-               newTime < oldTime || (newTime == oldTime && ["agy", "deepseek"].contains(incoming.id)) { return false }
+               newTime <= oldTime { return false }
             if incoming.id == "agy" {
                 incoming.inferredAgyGroup = nil
                 incoming.inferredAgyUntil = nil
@@ -758,16 +758,18 @@ public struct RefreshLedger: Sendable {
             due[incoming.id] = now.timeIntervalSince1970 + delay
             if incoming.id == "agy" {
                 let prev = providers[index]
-                let sameKnownAccount = prev.agyActiveAccount.map { !$0.isEmpty && $0 == incoming.agyActiveAccount } ?? false
+                let sameKnownAccount = (prev.agyActiveAccount == nil && incoming.agyActiveAccount == nil)
+                    || (prev.agyActiveAccount.map { !$0.isEmpty && $0 == incoming.agyActiveAccount } ?? false)
                 let recentValid = (prev.status == "LIVE" || prev.status == "SNAPSHOT")
+                    && !prev.windows.isEmpty
                     && prev.observedAt.map { now.timeIntervalSince1970 - $0 <= 1800 } ?? false
                 if incoming.status == "ERROR", sameKnownAccount, recentValid {
                     providers[index].refreshIssue = value.note.isEmpty ? "本次读取失败" : value.note
                 } else {
-                    // Unknown account, account switch, auth failure, or long outage: never keep old values.
+                    // Account switch, auth failure, or long outage: never keep old values.
                     providers[index] = incoming
                 }
-            } else if providers[index].observedAt != nil, providers[index].status == "LIVE" || providers[index].status == "SNAPSHOT" {
+            } else if incoming.status != "NEEDS_AUTH", providers[index].observedAt != nil, providers[index].status == "LIVE" || providers[index].status == "SNAPSHOT" {
                 providers[index].refreshIssue = incoming.note.isEmpty ? "本次读取失败" : incoming.note
             } else { providers[index] = incoming }
             return false

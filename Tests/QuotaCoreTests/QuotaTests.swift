@@ -99,6 +99,46 @@ struct QuotaTests {
         ledger.accept(future, at: now)
         try expect(ledger.providers.first { $0.id == "codex" }!.observedAt == 1080, "reject future source time")
     }
+    func testRegressionBugs1A3A3B() throws {
+        // Bug 1A: reject newTime == oldTime across claude, codex, and grok.
+        for id in ["claude", "codex", "grok"] {
+            var ledger = RefreshLedger()
+            let first = ProviderSnapshot(id: id, name: id, status: "LIVE", source: "test", observedAt: 1000,
+                windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 80, windowMinutes: 300, resetsAt: 5000)])
+            try expect(ledger.accept(first, at: now), "\(id) initial reading accepted")
+            var sameTime = first
+            sameTime.windows[0].remainingPercent = 10
+            try expect(!ledger.accept(sameTime, at: now.addingTimeInterval(30)), "Bug 1A: \(id) must reject equal observedAt")
+            try expect(ledger.providers.first { $0.id == id }?.primary?.remainingPercent == 80, "Bug 1A: \(id) retains prior value on equal observedAt")
+        }
+
+        // Bug 3A: agy snapshot with agyActiveAccount == nil followed by transient ERROR within 30m retains last-good windows.
+        var agyLedger = RefreshLedger()
+        let agyLive = try QuotaParsing.agyCommand(Data(#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.75,"reset_time":"1970-01-01T02:00:00Z"}]}]}}}"#.utf8), at: now)
+        try expect(agyLive.agyActiveAccount == nil, "native agyCommand leaves agyActiveAccount nil")
+        try expect(agyLedger.accept(agyLive, at: now), "initial native AGY accepted")
+        let agyErr = QuotaParsing.unavailable("agy", status: "ERROR", note: "上游 503")
+        try expect(!agyLedger.accept(agyErr, at: now.addingTimeInterval(60)), "transient AGY error rejected")
+        let retainedAgy = agyLedger.providers.first { $0.id == "agy" }!
+        try expect(retainedAgy.windows.count == 1 && retainedAgy.refreshIssue == "上游 503", "Bug 3A: nil-account AGY transient ERROR within 30m retains windows with refreshIssue")
+
+        // Bug 3B: claude/codex/deepseek receiving NEEDS_AUTH after LIVE clears old values immediately.
+        for id in ["claude", "codex"] {
+            var ledger = RefreshLedger()
+            let live = ProviderSnapshot(id: id, name: id, status: "LIVE", source: "test", observedAt: 1000,
+                windows: [QuotaWindow(id: "5h", label: "5 小时", remainingPercent: 55, windowMinutes: 300, resetsAt: 5000)])
+            try expect(ledger.accept(live, at: now), "\(id) LIVE accepted")
+            _ = ledger.accept(QuotaParsing.unavailable(id, status: "NEEDS_AUTH", note: "login required"), at: now.addingTimeInterval(60))
+            let afterAuth = ledger.providers.first { $0.id == id }!
+            try expect(afterAuth.status == "NEEDS_AUTH" && afterAuth.windows.isEmpty, "Bug 3B: \(id) NEEDS_AUTH clears old LIVE windows immediately")
+        }
+        var dsLedger = RefreshLedger()
+        let dsLive = ProviderSnapshot(id: "deepseek", name: "DeepSeek", status: "LIVE", source: "test", observedAt: 1000, balance: "19.00", currency: "CNY")
+        try expect(dsLedger.accept(dsLive, at: now), "deepseek LIVE accepted")
+        _ = dsLedger.accept(QuotaParsing.unavailable("deepseek", status: "NEEDS_AUTH", note: "login required"), at: now.addingTimeInterval(60))
+        let afterDS = dsLedger.providers.first { $0.id == "deepseek" }!
+        try expect(afterDS.status == "NEEDS_AUTH" && afterDS.balance == nil, "Bug 3B: deepseek NEEDS_AUTH clears old LIVE balance immediately")
+    }
     func testTransport() async throws {
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         let environment = ProcessInfo.processInfo.environment
@@ -236,6 +276,8 @@ struct QuotaTests {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let earlier = calendar.date(from: DateComponents(year: 2026, month: 10, day: 18, hour: 6, minute: 26))!
         try expect(QuotaFormatting.resetDescription(nil, now: earlier, calendar: calendar) == "重置时间未提供", "missing reset stays unknown")
+        try expect(QuotaFormatting.resetDescription(.nan, now: earlier, calendar: calendar) == "重置时间未提供", "NaN reset stays unknown")
+        try expect(QuotaFormatting.resetDescription(.infinity, now: earlier, calendar: calendar) == "重置时间未提供", "infinite reset stays unknown")
         try expect(QuotaFormatting.resetDescription(earlier.timeIntervalSince1970 - 5, now: earlier, calendar: calendar) == "已到重置时间 · 等待确认", "past reset waits for confirmation")
         try expect(QuotaFormatting.resetDescription(earlier.timeIntervalSince1970 + 30, now: earlier, calendar: calendar) == "不足 1 分钟后重置", "sub-minute reset stays relative")
         try expect(QuotaFormatting.resetDescription(earlier.timeIntervalSince1970 + 1800, now: earlier, calendar: calendar) == "30 分钟后重置", "minute reset stays relative")
@@ -809,6 +851,7 @@ struct QuotaTests {
         try checks.testAgyPreferredAccountIsShown()
         try checks.testAgySharedSnapshotAndRotationSummary()
         try checks.testAgySameAccountTransientFailureRetentionAndBackoff()
+        try checks.testRegressionBugs1A3A3B()
         try checks.testLocalUsageAndBurnRate()
         try await checks.testKernelDiscoveryAndSidecarContract()
         print("30 Swift check groups passed (domain, parsers, AGY overview/lifecycle/multi-account/shared-snapshot/rotation/transient-retention, untouched groups, preferred account and inference, provider links, DeepSeek key flow and scoped balance history, reset format, updates, ledger, warnings, child transport, local usage store/7 adapters/burn rate/spike attribution, kernel discovery & readonly sidecar contract).")
