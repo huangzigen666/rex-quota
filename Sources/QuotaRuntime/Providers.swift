@@ -239,6 +239,7 @@ public struct ProviderClient: Sendable {
                 }
                 var baseEnv = environment; baseEnv["PATH"] = directory.path + ":" + (baseEnv["PATH"] ?? "")
                 baseEnv["BROWSER"] = directory.appendingPathComponent("browser-guard").path
+                baseEnv["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
                 let currentModel = AntigravityEnvironment.detectCurrentModel(environment: environment)
                 var accounts = discoverAgyAccounts(environment: environment)
                 if let preferred = AntigravityAccountControl.preferredAccount(environment: environment),
