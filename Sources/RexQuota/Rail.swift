@@ -74,7 +74,7 @@ func railStatus(_ provider: ProviderSnapshot, now: Date) -> String {
     case "SNAPSHOT": return "来源快照"
     case "STALE": return provider.refreshIssue == nil ? "数据已过期" : "上次有效值 · 等待重试"
     case "RESET_PENDING": return "重置待确认"
-    case "NEEDS_AUTH": return "待接入登录"
+    case "NEEDS_AUTH": return "需重新登录"
     case "BLOCKED_INPUT": return "缺少输入"
     case "BLOCKED_PERMISSION": return "接入待授权"
     case "UNSUPPORTED": return "接入待验证"
@@ -1060,12 +1060,23 @@ struct RailDetails: View {
     private func agyAccountChip(_ acct: AgyAccountSnapshot, currentID: String?) -> some View {
         let isSelected = acct.id == currentID
         let isDisabled = acct.disabled == true
+        let needsAuth = acct.status == "NEEDS_AUTH"
         let cooling = (acct.coolingModels ?? [:]).filter { $0.value > now.timeIntervalSince1970 }
         let isCooling = (acct.cooldownUntil ?? 0) > now.timeIntervalSince1970
-        let dotColor: Color = isDisabled ? palette.secondary.opacity(0.25) : (acct.isActive ? .green : (isCooling ? palette.low : palette.secondary.opacity(0.45)))
+        let dotColor: Color = isDisabled ? palette.secondary.opacity(0.25) : (needsAuth ? palette.low : (acct.isActive ? .green : (isCooling ? palette.low : palette.secondary.opacity(0.45))))
         let chipTitle: String = {
+            if isDisabled {
+                if let lbl = acct.labelNote, !lbl.isEmpty { return "\(acct.id) · \(lbl)" }
+                return "\(acct.id) (停用)"
+            }
+            if needsAuth { return "\(acct.id) · 需重登" }
             if let lbl = acct.labelNote, !lbl.isEmpty { return "\(acct.id) · \(lbl)" }
-            return isDisabled ? "\(acct.id) (停用)" : acct.id
+            return acct.id
+        }()
+        let helpText: String = {
+            if needsAuth { return "\(chipTitle)：登录已过期，需重新登录" }
+            if cooling.isEmpty { return "\(chipTitle)：没有模型在冷却" }
+            return "\(chipTitle) 冷却中的模型：" + cooling.keys.sorted().joined(separator: "、")
         }()
         Button {
             selectedAgyAccountID = acct.id
@@ -1087,7 +1098,7 @@ struct RailDetails: View {
             .background(isSelected ? palette.accent.opacity(0.14) : palette.inset, in: Capsule())
             .overlay(Capsule().stroke(isSelected ? palette.accent.opacity(0.42) : palette.border, lineWidth: 1))
         }.buttonStyle(.plain)
-            .help(cooling.isEmpty ? "\(chipTitle)：没有模型在冷却" : "\(chipTitle) 冷却中的模型：" + cooling.keys.sorted().joined(separator: "、"))
+            .help(helpText)
     }
 
     private func openTopUp() {
