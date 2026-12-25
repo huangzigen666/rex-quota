@@ -78,6 +78,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
         hiddenByUser = false
         if window == nil {
             self.store = store
+            // faber-allow: chrome-native Borderless non-activating floating desktop rail NSPanel requires NSHostingView
             let host = NSHostingView(rootView: LivePanel(store: store, desktop: true))
             railSize = host.fittingSize
             host.sizingOptions = []
@@ -130,6 +131,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate, NSPop
         controller.view.layoutSubtreeIfNeeded()
         let fitted = controller.view.fittingSize
         let contentSize = NSSize(width: max(460, fitted.width), height: fitted.height >= 300 ? fitted.height : 760)
+        // faber-allow: chrome-native Rail lives outside SwiftUI scenes, so settings window uses AppKit NSWindow
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: contentSize),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "余量 · 设置"

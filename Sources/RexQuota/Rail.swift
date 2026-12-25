@@ -1773,6 +1773,7 @@ struct QuotaRail: View {
                     prismSweepAngle += 360
                 }
             }
+            // faber-allow: unsized-popover Popover wraps dynamic conditional sections (kernel card, shares, trend, spike); fixed height would clip or pad empty states
             .popover(isPresented: $showGlobalUsage, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
                 GlobalUsagePopover(
                     report: burnReport,
@@ -1783,6 +1784,7 @@ struct QuotaRail: View {
                 )
                 .frame(width: 264)
             }
+            // faber-allow: unsized-popover Options popover height varies with pending update banner, error details, and optional preview toggle
             .popover(isPresented: $showOptions, attachmentAnchor: .rect(.bounds), arrowEdge: popoverEdge) {
                 RailOptions(palette: palette, demo: demo, easterEggShowcase: easterEggShowcase,
                     toggleMode: { showOptions = false; toggleMode?() },

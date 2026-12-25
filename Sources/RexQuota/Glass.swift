@@ -7,6 +7,7 @@ struct DesktopGlass: NSViewRepresentable {
     var radius: CGFloat = 27
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    // faber-allow: chrome-native Behind-window HUD blur in transparent NSPanel requires NSVisualEffectView on macOS 14+
     func makeNSView(context: Context) -> NSVisualEffectView { NSVisualEffectView() }
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
         view.material = dark ? .hudWindow : .underWindowBackground
@@ -44,6 +45,7 @@ struct EdgeHandle: NSViewRepresentable {
     let dark: Bool
     var reveal: () -> Void
     func makeNSView(context: Context) -> NSVisualEffectView {
+        // faber-allow: chrome-native Edge pull handle renders behind-window HUD blur via NSVisualEffectView on macOS 14+
         let glass = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 14, height: 44))
         glass.material = .hudWindow; glass.blendingMode = .behindWindow; glass.state = .active
         glass.wantsLayer = true; glass.layer?.cornerRadius = 7; glass.layer?.masksToBounds = true

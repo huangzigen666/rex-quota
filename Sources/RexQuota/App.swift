@@ -1191,6 +1191,7 @@ struct RexQuotaApp: App {
         }.menuBarExtraStyle(.window)
         Window("余量 · 设计预览", id: "design") {
             RailDesignBoard(snapshot: .demo(at: Date()), demo: true, now: Date())
+        // faber-allow: chrome-native Design preview board displays frameless rail specimens
         }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
     }
 }
