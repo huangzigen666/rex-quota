@@ -184,6 +184,23 @@ final class QuotaStore: ObservableObject {
             ledger = RefreshLedger(providers: canonical); message = nil
         } catch { message = "额度记录无法读取，保留上一份结果" }
     }
+    private var lastExternalBillingLaunchAt: Date?
+
+    func recordExternalBillingLaunch(at now: Date = Date()) {
+        lastExternalBillingLaunchAt = now
+    }
+
+    func refreshIfReturningFromBilling(now: Date = Date()) {
+        guard let launched = lastExternalBillingLaunchAt else { return }
+        if now.timeIntervalSince(launched) <= 600 {
+            lastExternalBillingLaunchAt = nil
+            refresh()
+            refreshKernelNow()
+        } else {
+            lastExternalBillingLaunchAt = nil
+        }
+    }
+
     func refresh() {
         begin(ids: QuotaSnapshot.disconnected.providers.map(\.id), manualRefresh: true)
         scheduleLocalUsageScanIfDue(force: true)
@@ -612,7 +629,7 @@ func providerColor(_ id: String, dark: Bool = true) -> Color {
         case "minimax": return Color(red: 0.72, green: 0.18, blue: 0.32)
         case "mimo": return Color(red: 0.76, green: 0.33, blue: 0.08)
         case "ollama": return Color(red: 0.28, green: 0.31, blue: 0.35)
-        case "wenyuan_pool": return Color(red: 0.08, green: 0.52, blue: 0.56)
+        case "wenqu_pool", "wenyuan_pool": return Color(red: 0.08, green: 0.52, blue: 0.56)
         default:
             let fallback: [Color] = [
                 Color(red: 0.22, green: 0.42, blue: 0.68),
@@ -637,7 +654,7 @@ func providerColor(_ id: String, dark: Bool = true) -> Color {
     case "minimax": return Color(red: 0.98, green: 0.44, blue: 0.56)
     case "mimo": return Color(red: 0.99, green: 0.58, blue: 0.30)
     case "ollama": return Color(red: 0.80, green: 0.83, blue: 0.88)
-    case "wenyuan_pool": return Color(red: 0.24, green: 0.80, blue: 0.78)
+    case "wenqu_pool", "wenyuan_pool": return Color(red: 0.24, green: 0.80, blue: 0.78)
     default:
         let fallback: [Color] = [
             Color(red: 0.48, green: 0.72, blue: 0.98),
@@ -988,6 +1005,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observers.append(center.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.systemPowerOff = true }
         })
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in Self.store?.refreshIfReturningFromBilling() }
+        })
+    }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme?.lowercased() == "rexquota" {
+            if url.host?.lowercased() == "topup-done" || url.path.contains("topup-done") {
+                Self.store?.refresh()
+                Self.store?.refreshKernelNow()
+            }
+        }
     }
     func applicationWillTerminate(_ notification: Notification) { Self.store?.stop() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

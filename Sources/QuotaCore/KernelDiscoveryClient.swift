@@ -333,7 +333,7 @@ public struct KernelProviderSnapshot: Codable, Sendable, Equatable {
             }
             return ""
         }()
-        let displayName = id == "wenyuan_pool" ? "WenQuPool" : name
+        let displayName = ProviderLinks.isWenQuPool(id) ? "WenQuPool" : name
         var snapshot = ProviderSnapshot(
             id: id,
             name: displayName,

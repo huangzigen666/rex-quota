@@ -328,7 +328,7 @@ struct AgentGlyph: View {
                 if let image = dark ? OfficialAssets.ollamaDark : OfficialAssets.ollamaLight {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(0.8)
                 } else { monogramGlyph("O") }
-            case "wenyuan_pool":
+            case "wenqu_pool", "wenyuan_pool":
                 if let image = dark ? OfficialAssets.wenyuanPoolDark : OfficialAssets.wenyuanPoolLight {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(0.8)
                 } else { monogramGlyph("W") }
@@ -942,21 +942,43 @@ struct RailDetails: View {
                 .padding(.horizontal, 11).padding(.vertical, 9)
                 .background(palette.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            if ProviderLinks.topUpURL(for: provider.id) != nil {
+            if AppDistribution.supportsExternalBilling, ProviderLinks.topUpURL(for: provider.id) != nil {
                 VStack(alignment: .leading, spacing: 5) {
-                    Button(action: openTopUp) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "creditcard").font(.system(size: 10))
-                            Text(provider.id == "wenyuan_pool" ? "补充算力额度" : "去开放平台充值").font(.system(size: 11))
-                            Image(systemName: "arrow.up.right").font(.system(size: 8))
+                    HStack(spacing: 6) {
+                        Button(action: openTopUp) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "creditcard").font(.system(size: 10))
+                                Text(ProviderLinks.isWenQuPool(provider.id) ? "充值余额" : "去开放平台充值").font(.system(size: 11))
+                                Image(systemName: "arrow.up.right").font(.system(size: 8))
+                            }
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.ink)
+                            .padding(.horizontal, 11).padding(.vertical, 6)
+                            .background(palette.accent.opacity(0.10), in: Capsule())
+                            .overlay(Capsule().stroke(palette.accent.opacity(0.32), lineWidth: 1))
+                        }.buttonStyle(.plain)
+                            .help(ProviderLinks.isWenQuPool(provider.id) ? "在浏览器打开问渠算力池充值，完成后切回自动刷新余额" : "在浏览器打开 DeepSeek 开放平台「充值」页；登录后可用支付宝/微信扫码支付")
+                        if let redeemURL = ProviderLinks.redeemURL(for: provider.id) {
+                            Button {
+                                AppDelegate.store?.recordExternalBillingLaunch()
+                                if NSWorkspace.shared.open(redeemURL) {
+                                    topUpIssue = nil
+                                } else {
+                                    topUpIssue = "未能打开浏览器，可手动访问 " + redeemURL.absoluteString
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "ticket").font(.system(size: 9.5))
+                                    Text("兑换码").font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundStyle(palette.secondary)
+                                .padding(.horizontal, 9).padding(.vertical, 6)
+                                .background(palette.inset, in: Capsule())
+                                .overlay(Capsule().stroke(palette.border, lineWidth: 1))
+                            }.buttonStyle(.plain)
+                                .help("在浏览器打开问渠算力池兑换码核销页，完成后切回自动刷新余额")
                         }
-                        .fontWeight(.semibold)
-                        .foregroundStyle(palette.ink)
-                        .padding(.horizontal, 11).padding(.vertical, 6)
-                        .background(palette.accent.opacity(0.10), in: Capsule())
-                        .overlay(Capsule().stroke(palette.accent.opacity(0.32), lineWidth: 1))
-                    }.buttonStyle(.plain)
-                        .help(provider.id == "wenyuan_pool" ? "在浏览器打开问渠算力池补充额度页" : "在浏览器打开 DeepSeek 开放平台「充值」页；登录后可用支付宝/微信扫码支付")
+                    }
                     if let topUpIssue {
                         Text(topUpIssue).font(.system(size: 10)).foregroundStyle(palette.low)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -970,21 +992,48 @@ struct RailDetails: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }.foregroundStyle(palette.low)
             }
-            if ["claude", "codex", "agy"].contains(provider.id),
+            if AppDistribution.supportsExternalBilling,
+               ["claude", "codex", "agy"].contains(provider.id),
                (lowSummary != nil || (effectiveProvider.headlineRemaining(at: now) ?? 100) <= 15) {
-                Button {
-                    let url = ProviderLinks.wenyuanPoolFailover(from: provider.id)
-                    _ = NSWorkspace.shared.open(url)
-                } label: {
+                let poolState = WenQuFailoverState.evaluate(providers: AppDelegate.store?.snapshot.providers ?? [])
+                switch poolState {
+                case .unconfigured:
+                    Button {
+                        let url = ProviderLinks.wenquPoolDocs(from: provider.id)
+                        _ = NSWorkspace.shared.open(url)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bolt.shield").font(.system(size: 9.5))
+                            Text("配置国产备用通道").font(.system(size: 10.5, weight: .medium))
+                            Image(systemName: "arrow.up.right").font(.system(size: 8))
+                        }
+                        .foregroundStyle(palette.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看问渠算力池接入说明（支持 DeepSeek / GLM / Kimi 按量计费）")
+                case .healthy(let balanceText):
                     HStack(spacing: 5) {
-                        Image(systemName: "bolt.shield").font(.system(size: 9.5))
-                        Text("订阅即将见底？用问渠算力池续接").font(.system(size: 10.5, weight: .medium))
-                        Image(systemName: "arrow.up.right").font(.system(size: 8))
+                        Image(systemName: "checkmark.shield").font(.system(size: 9.5))
+                        Text("问渠备用余额 \(balanceText)").font(.system(size: 10.5, weight: .medium))
                     }
                     .foregroundStyle(palette.secondary)
+                    .help("当前已配置问渠算力池且余额充足，可随时切至备用通道")
+                case .lowBalance:
+                    Button {
+                        AppDelegate.store?.recordExternalBillingLaunch()
+                        let url = ProviderLinks.wenquPoolFailover(from: provider.id)
+                        _ = NSWorkspace.shared.open(url)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "creditcard").font(.system(size: 9.5))
+                            Text("问渠余额不足，去充值").font(.system(size: 10.5, weight: .medium))
+                            Image(systemName: "arrow.up.right").font(.system(size: 8))
+                        }
+                        .foregroundStyle(palette.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开问渠算力池充值，完成后切回自动刷新余额")
                 }
-                .buttonStyle(.plain)
-                .help("打开问渠算力池，一键激活备用通道无缝续接")
             }
             if provider.id == "agy", provider.agyObservation == true, provider.windows.isEmpty, provider.agyIssues?.isEmpty != false {
                 Text("本次没有额度明细")
@@ -1103,6 +1152,9 @@ struct RailDetails: View {
 
     private func openTopUp() {
         guard let url = ProviderLinks.topUpURL(for: provider.id) else { return }
+        if ProviderLinks.isWenQuPool(provider.id) {
+            AppDelegate.store?.recordExternalBillingLaunch()
+        }
         if NSWorkspace.shared.open(url) {
             topUpIssue = nil
         } else {

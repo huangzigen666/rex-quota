@@ -249,11 +249,20 @@ struct QuotaTests {
     }
     func testProviderLinks() throws {
         try expect(ProviderLinks.topUpURL(for: "deepseek")?.absoluteString == "https://platform.deepseek.com/top_up", "DeepSeek top-up uses the URL linked by the official FAQ")
-        try expect(ProviderLinks.topUpURL(for: "wenyuan_pool")?.host == "pool.huanghao.ink", "WenYuan Pool top-up points to pool.huanghao.ink")
-        try expect(ProviderLinks.wenyuanPoolFailover(from: "claude").query?.contains("trigger=low_quota_claude") == true, "Failover URL includes provider trigger")
+        try expect(ProviderLinks.topUpURL(for: "wenqu_pool")?.host == "pool.huanghao.ink", "Canonical WenQuPool top-up points to pool.huanghao.ink")
+        try expect(ProviderLinks.topUpURL(for: "wenyuan_pool")?.host == "pool.huanghao.ink", "Legacy wenyuan_pool alias still resolves to pool.huanghao.ink")
+        try expect(ProviderLinks.redeemURL(for: "wenqu_pool")?.path == "/redeem", "WenQuPool redeem points to /redeem")
+        try expect(ProviderLinks.wenquPoolDocs(from: "claude").path == "/docs", "Unconfigured failover points to /docs")
+        try expect(ProviderLinks.wenquPoolFailover(from: "claude").query?.contains("trigger=low_quota_claude") == true, "Failover URL includes provider trigger")
         for id in ["claude", "codex", "agy", "grok", "unknown", ""] {
             try expect(ProviderLinks.topUpURL(for: id) == nil, "no guessed top-up URL for \(id)")
+            try expect(ProviderLinks.redeemURL(for: id) == nil, "no redeem URL for \(id)")
         }
+        try expect(WenQuFailoverState.evaluate(providers: []) == .unconfigured, "Empty providers is unconfigured")
+        let funded = ProviderSnapshot(id: "wenqu_pool", name: "WenQuPool", status: "LIVE", source: "clhub", observedAt: 1000, note: "", windows: [], balance: "38.50", currency: "CNY")
+        try expect(WenQuFailoverState.evaluate(providers: [funded]) == .healthy(balanceText: "¥38.50"), "Funded WenQuPool shows healthy balance")
+        let low = ProviderSnapshot(id: "wenyuan_pool", name: "WenQuPool", status: "LIVE", source: "clhub", observedAt: 1000, note: "", windows: [], balance: "2.10", currency: "CNY")
+        try expect(WenQuFailoverState.evaluate(providers: [low]) == .lowBalance, "Low balance legacy wenyuan_pool triggers lowBalance")
     }
     func testUpdateManifest() throws {
         let url = URL(string: "https://www.huanghao.ink/downloads/AI-Quota-Monitor-v0.5.1-macos-universal.zip")!
