@@ -134,7 +134,7 @@ Swift 检查包含十四组：额度领域、三家原生解析、Antigravity �
 | `Tests` | 合成数据与协议行为检查 |
 | `artifacts` / `evidence` | 本机构建、预览及真实采集；敏感快照不进入 Git |
 
-本地 Git 已初始化，并推送到私有远程 [huangzigen666/rex-quota](https://github.com/huangzigen666/rex-quota)；未安装、未设置自启动或通知。真实快照、日志、构建文件和所有 evidence 子目录排除在 Git 外。
+本地 Git 已初始化，并推送到私有远程 [huanghao-rex/rex-quota](https://github.com/huanghao-rex/rex-quota)；未安装、未设置自启动或通知。真实快照、日志、构建文件和所有 evidence 子目录排除在 Git 外。
 
 DeepSeek 密钥优先使用本机钥匙串，开发启动时可回退到已有 `DEEPSEEK_API_KEY`。未自动迁移环境里的密钥，也未代用户保存任何认证信息；v0.4.5 起可用 `RexQuota --import-deepseek-key-from-file <env 文件>` 或 `--import-deepseek-key-from-env` 显式导入本机已有密钥，命令走与连接设置相同的钥匙串保存路径，不打印密钥。本机与公开发布构建优先使用稳定代码签名身份（可用 `REXQUOTA_FORCE_ADHOC=1` 强制回退 ad-hoc，但这样下次重建后需要重新导入密钥）。网络默认使用系统设置，可选 HTTP 代理；不跟随 HTTPS 重定向，避免把认证头带到其他地址。
 
