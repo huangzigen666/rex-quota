@@ -41,7 +41,7 @@ jobs:
 
   macos-app-checks:
     name: macOS app checks
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
@@ -50,7 +50,7 @@ jobs:
 
   macos-security-boundary:
     name: macOS synthetic Security boundary (system interaction policy)
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       # Uses injected credential data, but changes/restores process-wide Security UI policy.
